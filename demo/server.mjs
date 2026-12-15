@@ -1,5 +1,5 @@
 import { createServer } from 'node:http';
-import { readFileSync, readdirSync } from 'node:fs';
+import { readFileSync, readdirSync, existsSync } from 'node:fs';
 import { brotliCompressSync, gzipSync } from 'node:zlib';
 
 const dir = new URL('./dist/', import.meta.url);
@@ -37,6 +37,20 @@ assets.set(
   }),
 );
 
+// Optional measurement pages use a fixed build manifest. Query tokens only control
+// the browser cache. File paths are always determined by the trusted manifest.
+const field = existsSync(new URL('field/routes.json', dir))
+  ? new Map(Object.entries(JSON.parse(read('field/routes.json'))))
+  : new Map();
+function fixture(path, inline) {
+  const key = path.startsWith('/field/assets/')
+    ? path.replace(/\?v=[a-z0-9]{1,48}$/, '')
+    : path;
+  const item = field.get(key);
+  if (!item) return;
+  return { ...item, headers: !inline && item.web ? item.web : item.headers };
+}
+
 createServer((req, res) => {
   if (req.method !== 'GET' && req.method !== 'HEAD')
     return res.writeHead(405, { allow: 'GET, HEAD' }).end();
@@ -47,7 +61,8 @@ createServer((req, res) => {
       ? req.headers['webapp-format'] === 'inline-v1'
         ? app
         : page
-      : assets.get(req.url);
+      : (assets.get(req.url) ??
+        fixture(req.url, req.headers['webapp-format'] === 'inline-v1'));
   if (!asset) return res.writeHead(404).end();
   const { headers } = asset;
   const valid =
@@ -57,15 +72,24 @@ createServer((req, res) => {
       return tag === '*' || tag.replace(/^W\//, '') === headers.etag.replace(/^W\//, '');
     });
   const cache =
-    asset === app || asset === page
+    asset === app || asset === page || asset.file
       ? { 'CDN-Cache-Control': 'no-store', 'Cloudflare-CDN-Cache-Control': 'no-store' }
       : {};
   if (valid) return res.writeHead(304, { ...headers, ...cache }).end();
   const accept =
     req.headers['accept-encoding']?.split(',').map((value) => value.trim().toLowerCase()) ??
     [];
-  const coding = accept.includes('br') ? 'br' : accept.includes('gzip') ? 'gzip' : 'identity';
-  const bytes = asset[coding];
+  const coding =
+    asset.compress === false
+      ? 'identity'
+      : accept.includes('br')
+        ? 'br'
+        : accept.includes('gzip')
+          ? 'gzip'
+          : 'identity';
+  const bytes = asset.file
+    ? read('field/' + asset.file + (coding === 'identity' ? '' : '.' + coding))
+    : asset[coding];
   res.writeHead(200, {
     ...headers,
     ...cache,
@@ -73,4 +97,4 @@ createServer((req, res) => {
     ...(coding === 'identity' ? {} : { 'Content-Encoding': coding }),
   });
   res.end(req.method === 'HEAD' ? null : bytes);
-}).listen(Number(process.env.PORT || 8080), '0.0.0.0');
+}).listen(Number(process.env.PORT || 8080), process.env.HOST ?? '0.0.0.0');

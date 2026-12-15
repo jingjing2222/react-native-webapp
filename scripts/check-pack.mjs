@@ -28,6 +28,6 @@ for (const file of files) {
     ),
     file,
   );
-  assert(!/^(?:demo|test|ops|example)\//.test(file), file);
+  assert(!/^(?:demo|test|ops|example|docs\/measurements)\//.test(file), file);
 }
 console.log(`${info.name}@${info.version}: ${files.length} files, ${info.size} bytes packed`);

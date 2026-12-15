@@ -45,19 +45,23 @@
     "android/src/main",
     "ios",
     "RNWebApp.podspec",
-    "docs"
+    "docs/*.md"
   ],
   "scripts": {
     "build": "tsc -p tsconfig.build.json",
     "typecheck": "tsc --noEmit",
-    "test": "tsx --test test/*.test.ts",
+    "test": "tsx --test test/*.test.ts test/field/*.test.mjs",
     "format": "prettier --write .",
     "check": "prettier --check . && npm run typecheck && npm run build && npm test",
     "prepare": "npm run build",
     "build:demo": "npm run build && vite build demo",
     "analyze": "node scripts/analyze.mjs",
     "check:pack": "node scripts/check-pack.mjs",
-    "verify:demo": "tsx scripts/verify-demo.ts"
+    "verify:demo": "tsx scripts/verify-demo.ts",
+    "release:field": "node demo/release.mjs && node test/field/build.mjs && node test/field/check.mjs",
+    "analyze:field": "node test/field/analyze.mjs",
+    "check:field": "node test/field/analyze.mjs --check && node test/field/analyze.mjs --check --paced",
+    "verify:field": "tsx test/field/verify.ts"
   },
   "peerDependencies": {
     "parse5": "^7.3.0 || ^8.0.0",

@@ -158,6 +158,11 @@ export function createLoader(options: LoaderOptions, runtime: Runtime, parse: UR
       };
     } else {
       const { status, headers, document } = reply;
+      if (previous && (status === 429 || (status >= 500 && status <= 599))) {
+        // A transient failure is not a change of representation. Keep the
+        // validator, but never extend the old document's lifetime.
+        throw new RequestError(`Web app refresh failed with HTTP ${status}`);
+      }
       const marker = headers[config.responseName];
       if (status === 200 && marker !== undefined && marker !== config.responseValue) {
         throw new Error('Unsupported web app response format');
@@ -176,7 +181,7 @@ export function createLoader(options: LoaderOptions, runtime: Runtime, parse: UR
         // Leave an already rendered page alone but retire both reusable copies.
         if (previous) {
           delete slot.entry;
-          void cache.remove(key);
+          void cache.remove(key, previous.metadata);
         }
         return passthrough;
       }
@@ -191,9 +196,12 @@ export function createLoader(options: LoaderOptions, runtime: Runtime, parse: UR
     if (reusable) slot.entry = entry;
     else delete slot.entry;
     if (entry.kind === 'inline' && reusable) {
-      void cache.put(key, entry, () => emit({ type: 'stored', url }));
+      void cache.put(key, entry, previous, (saved) => {
+        if (saved) emit({ type: 'stored', url });
+        else if (slot.entry === entry) delete slot.entry;
+      });
     } else if (previous) {
-      void cache.remove(key);
+      void cache.remove(key, previous.metadata);
     }
     return { ...entry, source: reply.status === 304 ? 'revalidated' : 'network' };
   }
@@ -227,9 +235,9 @@ export function createLoader(options: LoaderOptions, runtime: Runtime, parse: UR
         }
       } catch (error) {
         active(target, slot);
+        if (entry) void cache.remove(target.key, entry.metadata);
         entry = undefined;
         emit({ type: 'error', phase: 'storage', error });
-        void cache.remove(target.key);
       }
       active(target, slot);
     }
@@ -293,9 +301,10 @@ export function createLoader(options: LoaderOptions, runtime: Runtime, parse: UR
 
   async function discard(target: Target, id?: string) {
     // Do not delete a newer release that completed a refresh during startup.
-    if (id !== undefined && slots.get(target.key)?.entry?.document.id !== id) return;
+    const entry = slots.get(target.key)?.entry;
+    if (id !== undefined && entry?.document.id !== id) return;
     slots.delete(target.key);
-    await cache.remove(target.key);
+    await cache.remove(target.key, id === undefined ? '' : entry?.metadata);
     emit({ type: 'invalidated', url: target.url });
   }
 

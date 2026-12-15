@@ -129,7 +129,7 @@ export const cases = [
   [
     loader,
     'Discard an updated release after a stale startup error',
-    'if (id !== undefined && slots.get(target.key)?.entry?.document.id !== id) return;',
+    'if (id !== undefined && entry?.document.id !== id) return;',
     '',
   ],
   [
@@ -206,7 +206,7 @@ export const cases = [
   [
     loader,
     'Keep the old file when refresh redirects to the browser',
-    'delete slot.entry;\n          void cache.remove(key);',
+    'delete slot.entry;\n          void cache.remove(key, previous.metadata);',
     'delete slot.entry;',
   ],
   [
@@ -226,5 +226,42 @@ export const cases = [
     'Allow Latin-1 into the Apple UTF-8 store',
     '![charset isEqualToString:@"utf-8"]',
     '![charset isEqualToString:@"iso-8859-1"] && ![charset isEqualToString:@"utf-8"]',
+  ],
+  [loader, 'Retire the cached page on HTTP 429', 'status === 429 || ', ''],
+  [
+    loader,
+    'Retire the cached page on HTTP 503',
+    'status >= 500 && status <= 599',
+    'status === 500',
+  ],
+  [
+    loader,
+    'Let a stale client discard a newer file',
+    "id === undefined ? '' : entry?.metadata",
+    "''",
+  ],
+  [
+    storage,
+    'Rewrite the full body after a 304',
+    'previous?.document === entry.document',
+    'false',
+  ],
+  [
+    storage,
+    'Overwrite a newer revision on a late refresh',
+    'id, metadata, expected)',
+    "id, metadata, '')",
+  ],
+  [
+    android,
+    'Apply stale Android policy headers to a new body',
+    'Arrays.equals(digest, MessageDigest.getInstance("SHA-256").digest(base))',
+    'digest.length > 0',
+  ],
+  [
+    apple,
+    'Apply stale Apple policy headers to a new body',
+    '!memcmp(update.bytes, Digest(base).bytes, CC_SHA256_DIGEST_LENGTH)',
+    'update.length > 0',
   ],
 ];

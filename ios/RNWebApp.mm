@@ -128,6 +128,7 @@ RCT_EXPORT_MODULE(RNWebApp)
 }
 
 - (void)persistDocument:(NSString *)key id:(NSString *)token metadata:(NSString *)metadata
+               expected:(NSString *)expected
                 resolve:(RCTPromiseResolveBlock)resolve reject:(RCTPromiseRejectBlock)reject
 {
   NSData *body = [_documents document:token][@"body"];
@@ -137,18 +138,33 @@ RCT_EXPORT_MODULE(RNWebApp)
   }
   dispatch_async(_fileWorker, ^{
     NSError *error = nil;
-    if ([self->_files write:key metadata:metadata body:body error:&error]) resolve(nil);
-    else reject(@"RNWA_FILE", error.localizedDescription, error);
+    BOOL saved = [self->_files matches:key expected:expected error:&error] &&
+      [self->_files write:key metadata:metadata body:body error:&error];
+    if (error) reject(@"RNWA_FILE", error.localizedDescription, error);
+    else resolve(@(saved));
   });
 }
 
-- (void)removeDocument:(NSString *)key
+- (void)updateMetadata:(NSString *)key expected:(NSString *)expected metadata:(NSString *)metadata
                resolve:(RCTPromiseResolveBlock)resolve reject:(RCTPromiseRejectBlock)reject
 {
   dispatch_async(_fileWorker, ^{
     NSError *error = nil;
-    if ([self->_files remove:key error:&error]) resolve(nil);
-    else reject(@"RNWA_FILE", error.localizedDescription, error);
+    BOOL saved = [self->_files updateMetadata:key expected:expected metadata:metadata error:&error];
+    if (error) reject(@"RNWA_FILE", error.localizedDescription, error);
+    else resolve(@(saved));
+  });
+}
+
+- (void)removeDocument:(NSString *)key expected:(NSString *)expected
+               resolve:(RCTPromiseResolveBlock)resolve reject:(RCTPromiseRejectBlock)reject
+{
+  dispatch_async(_fileWorker, ^{
+    NSError *error = nil;
+    BOOL removed = [self->_files matches:key expected:expected error:&error] &&
+      [self->_files remove:key error:&error];
+    if (error) reject(@"RNWA_FILE", error.localizedDescription, error);
+    else resolve(@(removed));
   });
 }
 

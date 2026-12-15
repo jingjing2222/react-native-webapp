@@ -93,7 +93,7 @@ test('a native write in flight is visible to a new client and does not block mou
     async persistDocument(...args: Parameters<typeof runtime.persistDocument>) {
       ready.resolve();
       await unblock.promise;
-      await runtime.persistDocument(...args);
+      return runtime.persistDocument(...args);
     },
   };
   const first = createLoader(defaults, bridge, URL);

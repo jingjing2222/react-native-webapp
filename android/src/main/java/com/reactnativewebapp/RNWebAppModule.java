@@ -138,19 +138,25 @@ public final class RNWebAppModule extends NativeWebAppSpec {
     });
   }
 
-  @Override public void persistDocument(String key, String id, String metadata, Promise promise) {
+  @Override public void persistDocument(String key, String id, String metadata, String expected, Promise promise) {
     var document = documents.get(id);
     schedule(fileWorker, promise, () -> {
       if (document == null) throw new IOException("Document evicted before persistence");
+      if (!files.matches(key, expected)) return false;
       files.write(key, metadata, document.bytes);
-      return null;
+      return true;
     });
   }
 
-  @Override public void removeDocument(String key, Promise promise) {
+  @Override public void updateMetadata(String key, String expected, String metadata, Promise promise) {
+    schedule(fileWorker, promise, () -> files.updateMetadata(key, expected, metadata));
+  }
+
+  @Override public void removeDocument(String key, String expected, Promise promise) {
     schedule(fileWorker, promise, () -> {
+      if (!files.matches(key, expected)) return false;
       files.remove(key);
-      return null;
+      return true;
     });
   }
 

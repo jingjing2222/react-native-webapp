@@ -100,8 +100,14 @@ export interface Runtime {
     url: string,
     maxBytes: number,
   ): Promise<{ metadata: string; document: DocumentRef } | null>;
-  persistDocument(key: string, id: string, metadata: string): Promise<void>;
-  removeDocument(key: string): Promise<void>;
+  persistDocument(
+    key: string,
+    id: string,
+    metadata: string,
+    expected: string,
+  ): Promise<boolean>;
+  updateMetadata(key: string, expected: string, metadata: string): Promise<boolean>;
+  removeDocument(key: string, expected: string): Promise<boolean>;
   contains(id: string): boolean;
   verifySignature(key: string, payload: string, signature: string): Promise<boolean>;
   display(tag: number, id: string, url: string, headers: string): Promise<void>;

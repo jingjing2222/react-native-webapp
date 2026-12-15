@@ -16,6 +16,61 @@ static NSError *InvalidRecord(void)
                          userInfo:@{NSLocalizedDescriptionKey: @"Invalid web app record"}];
 }
 
+static NSData *Digest(NSData *data)
+{
+  unsigned char digest[CC_SHA256_DIGEST_LENGTH];
+  CC_SHA256(data.bytes, (CC_LONG)data.length, digest);
+  return [NSData dataWithBytes:digest length:sizeof(digest)];
+}
+
+static NSURL *Overlay(NSURL *file)
+{
+  return [file URLByAppendingPathExtension:@"meta"];
+}
+
+static NSUInteger FileSize(NSURL *file)
+{
+  NSNumber *size = nil;
+  [file getResourceValue:&size forKey:NSURLFileSizeKey error:NULL];
+  return size.unsignedIntegerValue;
+}
+
+static NSUInteger HeaderLength(NSData *data)
+{
+  uint32_t header[2] = {0, 0};
+  if (data.length >= sizeof(header)) [data getBytes:header length:sizeof(header)];
+  NSUInteger count = CFSwapInt32BigToHost(header[1]);
+  return CFSwapInt32BigToHost(header[0]) != Magic || count > MetadataLimit ? 0 : count;
+}
+
+// Same format as DocumentFiles.java. A leftover overlay from another
+// generation must never change the headers of a newly committed body.
+static NSString *EffectiveMetadata(NSURL *file, NSData *base, NSError **error)
+{
+  NSURL *overlay = Overlay(file);
+  NSNumber *length = nil;
+  NSError *failure = nil;
+  if ([overlay getResourceValue:&length forKey:NSURLFileSizeKey error:&failure]) {
+    if (length.unsignedIntegerValue <= CC_SHA256_DIGEST_LENGTH ||
+        length.unsignedIntegerValue > CC_SHA256_DIGEST_LENGTH + MetadataLimit) {
+      *error = InvalidRecord();
+      return nil;
+    }
+    NSData *update = [NSData dataWithContentsOfURL:overlay options:0 error:&failure];
+    if (update && update.length == length.unsignedIntegerValue &&
+        !memcmp(update.bytes, Digest(base).bytes, CC_SHA256_DIGEST_LENGTH)) {
+      base = [update subdataWithRange:NSMakeRange(CC_SHA256_DIGEST_LENGTH, update.length - CC_SHA256_DIGEST_LENGTH)];
+    }
+  }
+  if (failure && !IsMissing(failure)) {
+    *error = failure;
+    return nil;
+  }
+  NSString *text = [[NSString alloc] initWithData:base encoding:NSUTF8StringEncoding];
+  if (!text) *error = InvalidRecord();
+  return text;
+}
+
 @implementation RNWADocumentFiles {
   NSURL *_root;
   NSUInteger _maxBytes;
@@ -69,24 +124,60 @@ static NSError *InvalidRecord(void)
     if (!IsMissing(failure)) *error = failure;
     return nil;
   }
-  uint32_t header[2] = {0, 0};
-  if (record.length >= sizeof(header)) [record getBytes:header length:sizeof(header)];
-  NSUInteger count = CFSwapInt32BigToHost(header[1]);
-  NSUInteger start = sizeof(header) + count;
-  if (CFSwapInt32BigToHost(header[0]) != Magic || !count || count > MetadataLimit ||
-      start >= record.length || record.length - start > limit) {
+  NSUInteger count = HeaderLength(record);
+  NSUInteger start = 8 + count;
+  if (!count || start >= record.length || record.length - start > limit) {
     *error = InvalidRecord();
     return nil;
   }
-  NSString *metadata = [[NSString alloc] initWithBytes:(const char *)record.bytes + sizeof(header)
-                                               length:count encoding:NSUTF8StringEncoding];
-  if (!metadata) {
-    *error = InvalidRecord();
-    return nil;
-  }
+  NSString *metadata = EffectiveMetadata(file, [record subdataWithRange:NSMakeRange(8, count)], error);
+  if (!metadata) return nil;
   NSData *body = [record subdataWithRange:NSMakeRange(start, record.length - start)];
   [file setResourceValue:NSDate.date forKey:NSURLContentModificationDateKey error:NULL];
   return @{@"metadata": metadata, @"body": body};
+}
+
+// Read just the RNW2 header and manifest for a conditional operation.
+- (NSData *)current:(NSURL *)file expected:(NSString *)expected error:(NSError **)error
+{
+  NSError *failure = nil;
+  NSFileHandle *handle = [NSFileHandle fileHandleForReadingFromURL:file error:&failure];
+  if (!handle) {
+    if (!IsMissing(failure)) *error = failure;
+    return nil;
+  }
+  NSUInteger count = HeaderLength([handle readDataUpToLength:8 error:&failure]);
+  NSData *base = count ? [handle readDataUpToLength:count error:&failure] : nil;
+  [handle closeAndReturnError:NULL];
+  if (!count || base.length != count || FileSize(file) <= 8 + count) {
+    *error = failure ?: InvalidRecord();
+    return nil;
+  }
+  return [EffectiveMetadata(file, base, error) isEqualToString:expected] ? base : nil;
+}
+
+- (BOOL)matches:(NSString *)key expected:(NSString *)expected error:(NSError **)error
+{
+  return !expected.length || [self current:[self file:key] expected:expected error:error] != nil;
+}
+
+- (BOOL)updateMetadata:(NSString *)key expected:(NSString *)expected metadata:(NSString *)metadata error:(NSError **)error
+{
+  NSURL *file = [self file:key];
+  NSData *base = [self current:file expected:expected error:error];
+  if (!base) return NO;
+  NSData *text = [metadata dataUsingEncoding:NSUTF8StringEncoding];
+  NSUInteger total = FileSize(file) + CC_SHA256_DIGEST_LENGTH + text.length;
+  if (!text.length || text.length > MetadataLimit || total > _maxBytes) {
+    *error = InvalidRecord();
+    return NO;
+  }
+  NSMutableData *update = [Digest(base) mutableCopy];
+  [update appendData:text];
+  if (![update writeToURL:Overlay(file) options:NSDataWritingAtomic error:error]) return NO;
+  [file setResourceValue:NSDate.date forKey:NSURLContentModificationDateKey error:NULL];
+  [self trim:file size:total];
+  return YES;
 }
 
 - (BOOL)write:(NSString *)key metadata:(NSString *)metadata body:(NSData *)body error:(NSError **)error
@@ -105,6 +196,7 @@ static NSError *InvalidRecord(void)
   [record appendData:body];
   NSURL *file = [self file:key];
   if (![record writeToURL:file options:NSDataWritingAtomic error:error]) return NO;
+  [NSFileManager.defaultManager removeItemAtURL:Overlay(file) error:NULL];
   [self trim:file size:record.length];
   return YES;
 }
@@ -112,7 +204,11 @@ static NSError *InvalidRecord(void)
 - (BOOL)remove:(NSString *)key error:(NSError **)error
 {
   NSError *failure = nil;
-  if ([NSFileManager.defaultManager removeItemAtURL:[self file:key] error:&failure] || IsMissing(failure)) return YES;
+  NSURL *file = [self file:key];
+  if ([NSFileManager.defaultManager removeItemAtURL:file error:&failure] || IsMissing(failure)) {
+    [NSFileManager.defaultManager removeItemAtURL:Overlay(file) error:NULL];
+    return YES;
+  }
   *error = failure;
   return NO;
 }
@@ -125,6 +221,10 @@ static NSError *InvalidRecord(void)
                                             options:NSDirectoryEnumerationSkipsHiddenFiles error:NULL];
   NSMutableArray *entries = [NSMutableArray new];
   for (NSURL *file in files) {
+    if ([file.lastPathComponent hasSuffix:@".rnwa.meta"] &&
+        ![manager fileExistsAtPath:file.URLByDeletingPathExtension.path]) {
+      [manager removeItemAtURL:file error:NULL];
+    }
     if (![file.pathExtension isEqualToString:@"rnwa"] || [file.lastPathComponent isEqualToString:keep.lastPathComponent]) continue;
     NSDictionary *info = [file resourceValuesForKeys:keys error:NULL];
     if (![info[NSURLIsRegularFileKey] boolValue]) continue;
@@ -136,9 +236,11 @@ static NSError *InvalidRecord(void)
   }];
   NSUInteger count = 1;
   for (NSDictionary *entry in entries) {
-    NSUInteger size = [entry[@"size"] unsignedIntegerValue];
+    NSURL *overlay = Overlay(entry[@"file"]);
+    NSUInteger size = [entry[@"size"] unsignedIntegerValue] + FileSize(overlay);
     if (count >= _maxFiles || total + size > _maxBytes) {
       [manager removeItemAtURL:entry[@"file"] error:NULL];
+      [manager removeItemAtURL:overlay error:NULL];
     } else {
       count++;
       total += size;

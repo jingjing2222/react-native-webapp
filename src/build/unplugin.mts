@@ -1,5 +1,5 @@
 import { Buffer } from 'node:buffer';
-import { brotliCompressSync, gzipSync } from 'node:zlib';
+import { brotliCompressSync, constants, gzipSync } from 'node:zlib';
 import { parse, type DefaultTreeAdapterTypes } from 'parse5';
 import { createUnplugin } from 'unplugin';
 
@@ -14,6 +14,8 @@ export interface InlineOptions {
   maxBytes?: number;
   /** Optional build gate in compressed bytes. */
   maxBrotliBytes?: number;
+  /** Set the Brotli quality used by the byte budget and onSize to match your server (0–11). */
+  brotliQuality?: number;
   onSize?: (size: { rawBytes: number; gzipBytes: number; brotliBytes: number }) => void;
   /** Keep selected non-code resources on the network. Use root-relative or HTTPS URLs. */
   allowRemoteAsset?: (url: string, type: 'image' | 'media' | 'css-url') => boolean;
@@ -55,10 +57,12 @@ export function inlineHTML(bundle: Bundle, options: InlineOptions = {}) {
     return file;
   };
 
+  function allowed(path: string, type: 'image' | 'media' | 'css-url') {
+    return /^(https:\/\/|\/(?!\/))/i.test(path) && options.allowRemoteAsset?.(path, type);
+  }
+
   function checkResource(path: string, type: 'image' | 'media' | 'css-url') {
-    if (/^(data:|#)/i.test(path)) return;
-    if (/^(https:\/\/|\/(?!\/))/i.test(path) && options.allowRemoteAsset?.(path, type))
-      return;
+    if (/^(data:|#)/i.test(path) || allowed(path, type)) return;
     throw new Error(`Unexpected external ${type} asset: ${path}`);
   }
 
@@ -110,7 +114,18 @@ export function inlineHTML(bundle: Bundle, options: InlineOptions = {}) {
         tag === 'link' &&
         (rel === 'modulepreload' || rel === 'preload' || rel === 'prefetch')
       ) {
-        replace('');
+        // Preserve explicit hints for a separately hosted hero or font. Script
+        // and stylesheet hints would refetch assets already in the document.
+        const as = attr('as')?.toLowerCase();
+        const href = attr('href');
+        if (
+          rel !== 'preload' ||
+          !href ||
+          attr('imagesrcset') !== undefined ||
+          (as !== 'image' && as !== 'font') ||
+          !allowed(href, as === 'image' ? 'image' : 'css-url')
+        )
+          replace('');
       } else if (tag === 'img' || tag === 'video' || tag === 'audio' || tag === 'source') {
         if (attr('srcset')) throw new Error('Resolve srcset before inlining');
         if (src) checkResource(src, tag === 'img' ? 'image' : 'media');
@@ -132,8 +147,14 @@ export function inlineHTML(bundle: Bundle, options: InlineOptions = {}) {
   if (rawBytes > (options.maxBytes ?? 4 * 1024 * 1024)) {
     throw new Error('Inline HTML exceeds maxBytes');
   }
+  const quality = options.brotliQuality ?? 11;
+  if (!Number.isInteger(quality) || quality < 0 || quality > 11) {
+    throw new Error('brotliQuality must be an integer between 0 and 11');
+  }
   if (options.maxBrotliBytes != null || options.onSize) {
-    const brotliBytes = brotliCompressSync(result).length;
+    const brotliBytes = brotliCompressSync(result, {
+      params: { [constants.BROTLI_PARAM_QUALITY]: quality },
+    }).length;
     options.onSize?.({ rawBytes, brotliBytes, gzipBytes: gzipSync(result).length });
     if (options.maxBrotliBytes != null && brotliBytes > options.maxBrotliBytes) {
       throw new Error(

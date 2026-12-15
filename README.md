@@ -105,6 +105,7 @@ export default {
   plugins: [
     webApp.vite({
       maxBrotliBytes: 100_000,
+      brotliQuality: 6, // Match the server encoder.
       allowRemoteAsset: (url, kind) => kind === 'image' && url.startsWith('/media/'),
     }),
   ],
@@ -112,7 +113,7 @@ export default {
 };
 ```
 
-The plugin leaves `index.html` and its assets intact and emits `index.inline.html`. It also accepts Rollup and Rolldown bundles that already contain an HTML asset. It rejects unresolved script dependencies. Keep features that need their own chunk on a separate screen or supply a separate entry build. [Build and delivery](./docs/architecture.md#build-and-delivery)
+The plugin leaves `index.html` and its assets intact and emits `index.inline.html`. It also accepts Rollup and Rolldown bundles that already contain an HTML asset. Allowlisted image and font preloads can start early. The plugin rejects unresolved script dependencies. Keep features that need their own chunk on a separate screen or supply a separate entry build. [Build and delivery](./docs/architecture.md#build-and-delivery)
 
 ```ts
 // Node, using the Fetch API. Construct the handler once for each canonical URL.

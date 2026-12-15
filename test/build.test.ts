@@ -108,3 +108,53 @@ test('the Vite adapter emits a working second asset alongside ordinary HTML and 
     await rm(root, { recursive: true, force: true });
   }
 });
+
+test('explicitly allowed hero and font preloads survive without duplicate code downloads', async () => {
+  const { inlineHTML } = await import('../src/build/unplugin.mjs');
+  const hero = '<link rel="preload" as="image" href="/media/hero.avif" fetchpriority="high">';
+  const font = '<link rel="preload" as="font" href="/media/ui.woff2" crossorigin>';
+  const doc = {
+    'index.html': entry(
+      hero +
+        font +
+        '<link rel="preload" as="image" href="/excluded.png">' +
+        '<link rel="preload" as="image" href="/media/a.png" imagesrcset="other.png 1x">' +
+        '<link rel="preload" as="script" href="/media/script.js">' +
+        '<link rel="modulepreload" href="/media/app.js">' +
+        '<link rel="prefetch" as="image" href="/media/later.png">',
+    ),
+  };
+  assert.equal(inlineHTML(doc), '');
+  assert.equal(
+    inlineHTML(doc, { allowRemoteAsset: (url) => url.startsWith('/media/') }),
+    hero + font,
+  );
+});
+
+test('Brotli budget uses the configured server compression quality', async () => {
+  const { brotliCompressSync, constants } = await import('node:zlib');
+  const { inlineHTML } = await import('../src/build/unplugin.mjs');
+  const source = '<main>' + 'Screen content '.repeat(1024) + '</main>';
+  const doc = { 'index.html': entry(source) };
+  for (const quality of [0, 6, 11]) {
+    const bytes = brotliCompressSync(source, {
+      params: { [constants.BROTLI_PARAM_QUALITY]: quality },
+    }).length;
+    let reported = 0;
+    inlineHTML(doc, {
+      brotliQuality: quality,
+      maxBrotliBytes: bytes,
+      onSize: (s) => {
+        reported = s.brotliBytes;
+      },
+    });
+    assert.equal(reported, bytes);
+    assert.throws(
+      () => inlineHTML(doc, { brotliQuality: quality, maxBrotliBytes: bytes - 1 }),
+      /maxBrotliBytes/,
+    );
+  }
+  for (const quality of [-1, 0.9, 12]) {
+    assert.throws(() => inlineHTML(doc, { brotliQuality: quality }), /brotliQuality/);
+  }
+});

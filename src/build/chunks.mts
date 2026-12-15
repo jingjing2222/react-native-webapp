@@ -109,10 +109,19 @@ export function splitModule(
         member.object.type === 'MetaProperty' &&
         member.object.meta.name === 'import' &&
         !member.computed &&
-        member.property.type === 'Identifier' &&
-        member.property.name === 'url'
+        member.property.type === 'Identifier'
       ) {
-        edits.push({ start: node.start, end: node.end, text: absolute(entry) });
+        // Vite's CSS preload helper uses import.meta.resolve when available.
+        // Relative URLs cannot be resolved against a data: module.
+        const path = absolute(entry);
+        if (member.property.name === 'url')
+          edits.push({ start: node.start, end: node.end, text: path });
+        if (member.property.name === 'resolve')
+          edits.push({
+            start: node.start,
+            end: node.end,
+            text: '((s)=>new globalThis.URL(s,' + path + ').href)',
+          });
       }
     }
   });

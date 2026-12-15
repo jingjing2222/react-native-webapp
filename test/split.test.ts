@@ -169,6 +169,8 @@ test('a Vite React.lazy build shares its entry once, leaves lazy CSS remote and 
   const code = decodeURIComponent(data.slice(data.indexOf(',') + 1));
   assert.match(code, /globalThis\.location\.origin\+"\/shop\/assets\/later-/);
   assert.match(code, /window\.starts/);
+  assert.doesNotMatch(code, /import\.meta\.(?:url|resolve)/);
+  assert(code.includes('new globalThis.URL(s,'));
   assert.deepEqual(JSON.parse(source('webapp-report.json')), report);
   assert(!source('webapp-report.json').includes(root));
   assert.equal(report.html.rawBytes, Buffer.byteLength(app));

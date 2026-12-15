@@ -12,7 +12,14 @@ android/.gradle/
 android/build/
 **/local.properties
 **/Pods/
-**/build/
+/ios/build/
 **/DerivedData/
 *.xcuserstate
 xcuserdata/
+
+*.key
+*.crt
+*.pem
+*.keystore
+*.jks
+*.p12

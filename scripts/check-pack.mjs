@@ -9,6 +9,9 @@ const files = info.files.map((file) => file.path);
 for (const required of [
   'RNWebApp.podspec',
   'ios/RNWebApp.mm',
+  'ios/RNWADocumentFiles.m',
+  'ios/RNWADocumentFiles.h',
+  'android/src/main/java/com/reactnativewebapp/DocumentFiles.java',
   'ios/RNWADownload.m',
   'android/src/main/java/com/reactnativewebapp/RNWebAppPackage.java',
   'android/build.gradle',

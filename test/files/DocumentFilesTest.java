@@ -2,6 +2,7 @@ package com.reactnativewebapp;
 
 import java.io.File;
 import java.io.IOException;
+import java.nio.ByteBuffer;
 import java.nio.file.Files;
 import java.nio.charset.StandardCharsets;
 import java.util.Arrays;
@@ -41,10 +42,24 @@ public final class DocumentFilesTest {
     files.write(key, "updated", html);
     assert root.listFiles().length == 1;
     assert files.read(key, 100).metadata.equals("updated");
-    Files.write(path.toPath(), new byte[]{1,2,3});
+    // A valid magic prefix alone must never cause a large allocation or a partial hit.
+    for (int count : new int[]{0, -1, 2, 65537, Integer.MAX_VALUE}) {
+      Files.write(path.toPath(), ByteBuffer.allocate(10).putInt(0x524e5732).putInt(count)
+          .put((byte) 'x').put((byte) 'y').array());
+      reject(() -> files.read(key, 100));
+    }
+    // A one-byte invalid UTF-8 manifest with a valid body.
+    Files.write(path.toPath(), new byte[]{82, 78, 87, 50, 0, 0, 0, 1, -1, 120});
+    reject(() -> files.read(key, 100));
+    Files.write(path.toPath(), new byte[]{1, 2, 3});
     reject(() -> files.read(key, 100));
     files.write(key, metadata, html);
+    File scratch = File.createTempFile("rnwa-", ".tmp", root);
+    Files.write(scratch.toPath(), new byte[]{1, 2});
+    assert scratch.setLastModified(1000);
+    assert Arrays.equals(files.read(key, 100).body, html);
     files.write("two", metadata, html);
+    assert !scratch.exists();
     assert path.setLastModified(1000);
     files.write("three", metadata, html);
     assert files.read(key, 100) == null;

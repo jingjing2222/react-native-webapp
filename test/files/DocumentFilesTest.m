@@ -24,6 +24,20 @@ int main(int argc, const char *argv[])
     NSArray *(^list)(void) = ^{return [fm contentsOfDirectoryAtURL:directory includingPropertiesForKeys:nil options:0 error:NULL];};
     assert(list().count == 1);
     NSURL *file = list().firstObject;
+    // Malformed lengths, including a huge count and a manifest consuming the entire body.
+    for (NSNumber *value in @[@0, @2, @65537, @(UINT32_MAX)]) {
+      uint32_t header[] = {CFSwapInt32HostToBig(0x524e5732), CFSwapInt32HostToBig(value.unsignedIntValue)};
+      NSMutableData *partial = [NSMutableData dataWithBytes:header length:sizeof(header)];
+      [partial appendBytes:"xy" length:2];
+      assert([partial writeToURL:file options:NSDataWritingAtomic error:&error]);
+      assert(![files read:key limit:100 error:&error] && error);
+      error = nil;
+    }
+    uint8_t invalid[] = {82, 78, 87, 50, 0, 0, 0, 1, 255, 120};
+    NSData *badManifest = [NSData dataWithBytes:invalid length:sizeof(invalid)];
+    assert([badManifest writeToURL:file options:NSDataWritingAtomic error:&error]);
+    assert(![files read:key limit:100 error:&error] && error);
+    error = nil;
     assert([@"bad" writeToURL:file atomically:YES encoding:NSUTF8StringEncoding error:&error]);
     assert(![files read:key limit:100 error:&error] && error);
     error = nil;

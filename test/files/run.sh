@@ -1,0 +1,12 @@
+#!/bin/sh
+set -eu
+tmp=$(mktemp -d)
+trap 'rm -rf "$tmp"' EXIT
+javac -encoding UTF-8 -d "$tmp" android/src/main/java/com/reactnativewebapp/DocumentFiles.java test/files/DocumentFilesTest.java
+java -ea -cp "$tmp" com.reactnativewebapp.DocumentFilesTest "$tmp/cache"
+if [ "$(uname -s)" = Darwin ]; then
+  xcrun clang -fobjc-arc -fmodules -Wall -Werror -framework Foundation -Iios \
+    ios/RNWADocumentFiles.m test/files/DocumentFilesTest.m -o "$tmp/ios-test"
+  "$tmp/ios-test" "$tmp/cache"
+  java -ea -cp "$tmp" com.reactnativewebapp.DocumentFilesTest "$tmp/cache" cross
+fi

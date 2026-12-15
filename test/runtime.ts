@@ -52,6 +52,7 @@ export function fakeRuntime(
 ) {
   let counter = 0;
   const documents = new Map<string, string>();
+  const files = new Map<string, { metadata: string; body: string }>();
   const requests: { url: string; headers: Headers }[] = [];
   const displays: { tag: number; id: string; url: string; headers: Headers }[] = [];
   const runtime: Runtime = {
@@ -69,10 +70,21 @@ export function fakeRuntime(
       documents.set(id, html);
       return { id, size, sha256: createHash('sha256').update(html).digest('hex') };
     },
-    async readHTML(id) {
+    async restoreDocument(key, url, limit) {
+      const file = files.get(key);
+      if (!file) return null;
+      return {
+        metadata: file.metadata,
+        document: await runtime.importHTML(url, file.body, limit),
+      };
+    },
+    async removeDocument(key) {
+      files.delete(key);
+    },
+    async persistDocument(key, id, metadata) {
       const text = documents.get(id);
       if (!text) throw new Error('evicted');
-      return text;
+      files.set(key, { metadata, body: text });
     },
     contains: (id) => documents.has(id),
     async display(tag, id, url, headers) {
@@ -92,5 +104,5 @@ export function fakeRuntime(
       return verify('sha256', Buffer.from(payload), point, Buffer.from(sig, 'base64'));
     },
   };
-  return { runtime, documents, requests, displays };
+  return { runtime, documents, files, requests, displays };
 }

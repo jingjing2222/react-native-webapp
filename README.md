@@ -1,6 +1,6 @@
 # react-native-webapp
 
-Preload a URL, then open it in your existing [React Native WebView](https://github.com/react-native-webview/react-native-webview). A compatible server can return a single HTML document with its JavaScript and CSS inline. The next visit can start from native memory or a storage adapter you already use.
+Preload a URL, then open it in your existing [React Native WebView](https://github.com/react-native-webview/react-native-webview). A compatible server can return a single HTML document with its JavaScript and CSS inline. The next visit can use native memory or a verified file in the app cache. HTML stays native from the network or disk to the WebView.
 
 [Live calculator](https://webapp.jingjing2222.com/) · [Architecture](./docs/architecture.md) · [What to inline](./docs/budget.md) · [한국어](./docs/ko.md) · [MIT](./LICENSE)
 
@@ -34,9 +34,19 @@ Install the resulting tarball and `react-native-webview` in your app, install iO
 
 The target is React Native's New Architecture on iOS 15.1+ and Android 8+ (API 26). The peer range starts at RN 0.81 and react-native-webview 13.16. The device tests used RN 0.89.0 and WebView 14.0.1. A native rebuild is required.
 
-## Bring a store
+## Native file cache
 
-By default, the client keeps a bounded, memory-only cache. Pass a string store for persistence. Both sync and async methods work. AsyncStorage can be passed directly.
+The example above already persists eligible documents. Keep the same client for a memory hit. A new client or process can restore a document from the app cache directory. The OS can remove these files under storage pressure. An absent, invalid or expired entry requires a server round trip.
+
+Native code owns the bytes, SHA-256 digest, signature verification and WebView delivery. The SDK sends handles, request information and response metadata across the React Native boundary. If you explicitly supply a JavaScript `request` override, its response text passes through JS once.
+
+The file cache holds up to 64 MiB or 128 documents, with a separate 32 MiB memory budget. Only public, cacheable, marked HTML is eligible. See the [cache format and lifetime rules](./docs/architecture.md#storage-and-refresh).
+
+Call `await app.flush()` to wait for the client's outstanding file writes. Rendering can proceed while a write is in flight. Use `await app.invalidate(uri)` to remove the current client's entry and the corresponding file. Browser caching for secondary assets follows normal WebView rules.
+
+### Optional app index
+
+Omit `storage` for the shortest path. If an existing KV store controls your application's cache lifecycle, pass it as an optional index. Each key holds a 64-character digest. The HTML and metadata stay in a single native file. A missing index entry prevents reuse of that file by a new client. Use `invalidate` to delete the file as well. Both sync and async stores work.
 
 ```ts
 import AsyncStorage from '@react-native-async-storage/async-storage';
@@ -58,9 +68,7 @@ interface Storage {
 }
 ```
 
-For MMKV, pass `storage: createMMKVStorage(mmkv)`. The adapter accepts both `remove` and `delete`. Storage reads and writes are method calls, so a store that uses `this` also works. Check your store's per-value limit before choosing a bundle size.
-
-The native transport hands React a document ID. A JS store moves the HTML through JavaScript on save and restore. Writes are deferred so the screen can display first. Call `await app.flush()` when a test or lifecycle boundary needs to wait for pending writes. Use `await app.invalidate(uri)` to cancel reuse and remove a specific entry.
+For MMKV, pass `storage: createMMKVStorage(mmkv)`. The adapter accepts both `remove` and `delete`. Storage reads and writes are method calls, so a store that uses `this` also works.
 
 ## Extend a client
 
@@ -120,6 +128,6 @@ export const serveOrders = createWebAppRoute({
 // const response = serveOrders(request);
 ```
 
-**Use public, credential-free GET routes that you control.** Pin a P-256 public key in the app for signed deployments and set `requireInline: true` if a missing marker must fail. With no key, HTTPS and the host's storage are the trust boundary. Keep tokens, personalized data and login pages out of the document cache. The host remains responsible for authorization of its own bridge callbacks.
+**Use public, credential-free GET routes that you control.** Pin a P-256 public key in the app for signed deployments and set `requireInline: true` if a missing marker must fail. With no key, HTTPS and the app sandbox are the trust boundary. Keep tokens, personalized data and login pages out of the document cache. The host remains responsible for authorization of its own bridge callbacks.
 
 [Run the demo and tests](./CONTRIBUTING.md) · [Platform limits](./docs/architecture.md#platform-limits)

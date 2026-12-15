@@ -22,6 +22,76 @@ test('preload and a concurrent mount share the only request, including across fr
   assert.equal(requests.length, 1);
 });
 
+test('native memory and file hits never copy HTML through the JS loader', async () => {
+  const { runtime, documents, files, requests } = fakeRuntime(() => html('cached body'));
+  const bridge = {
+    ...runtime,
+    importHTML: async () => {
+      throw new Error('Unexpected JS HTML import');
+    },
+  };
+  const app = createLoader(defaults, bridge, URL);
+  await app.preload(url);
+  assert.equal((await mount(app)).source, 'memory');
+  await app.flush();
+  assert.equal(files.size, 1);
+  assert.equal([...files.values()][0]!.metadata.includes('cached body'), false);
+  documents.clear();
+  const fresh = createLoader(defaults, bridge, URL);
+  const restored = await mount(fresh);
+  assert.equal(restored.source, 'storage');
+  assert(restored.kind === 'inline');
+  assert.equal(documents.get(restored.document.id), 'cached body');
+  assert.equal(requests.length, 1);
+  documents.clear();
+  files.clear();
+  assert.equal((await mount(fresh)).source, 'network');
+  await fresh.invalidate(url);
+  assert.equal(files.size, 0);
+  assert.equal(requests.length, 2);
+});
+
+test('a native write in flight is visible to a new client and does not block mounting', async () => {
+  const { runtime, requests } = fakeRuntime();
+  const ready = deferred<void>();
+  const unblock = deferred<void>();
+  const bridge = {
+    ...runtime,
+    async persistDocument(...args: Parameters<typeof runtime.persistDocument>) {
+      ready.resolve();
+      await unblock.promise;
+      await runtime.persistDocument(...args);
+    },
+  };
+  const first = createLoader(defaults, bridge, URL);
+  assert.equal((await mount(first)).source, 'network');
+  await ready.promise;
+  assert.equal((await mount(first)).source, 'memory');
+  const pending = mount(createLoader(defaults, bridge, URL));
+  unblock.resolve();
+  assert.equal((await pending).source, 'storage');
+  assert.equal(requests.length, 1);
+});
+
+test('disk pressure reports a write failure and leaves the current document usable', async () => {
+  const { runtime } = fakeRuntime();
+  const events: WebAppEvent[] = [];
+  const client = createLoader(
+    { ...defaults, onEvent: (e) => events.push(e) },
+    {
+      ...runtime,
+      async persistDocument() {
+        throw new Error('out of space');
+      },
+    },
+    URL,
+  );
+  assert.equal((await mount(client)).source, 'network');
+  await client.flush();
+  assert.equal((await mount(client)).source, 'memory');
+  assert(events.some((e) => e.type === 'error' && e.phase === 'storage'));
+});
+
 test('a warm mount can run while the storage write is blocked', async () => {
   const pending = deferred<void>();
   const started = deferred<void>();
@@ -134,7 +204,7 @@ test('bypasses unsupported URLs and credentials before touching the network or t
   assert.throws(() => createLoader({ ...defaults, maxBytes: -1 }, runtime, URL), /maxBytes/);
 });
 
-test('sync and async storage restore identical bytes after loss of native memory', async () => {
+test('optional sync and async stores receive only the digest while native restores the body', async () => {
   const { runtime, documents, requests } = fakeRuntime(() => html('<p>✓</p>'));
   for (const asyncStore of [false, true]) {
     const inner = new Store();
@@ -153,7 +223,8 @@ test('sync and async storage restore identical bytes after loss of native memory
     const result = await mount(app);
     assert.equal(result.source, 'storage');
     assert(result.kind === 'inline');
-    assert.equal(await runtime.readHTML(result.document.id), '<p>✓</p>');
+    assert.equal(documents.get(result.document.id), '<p>✓</p>');
+    assert.deepEqual([...inner.data.values()], [result.document.sha256]);
     await app.invalidate(url);
     assert.equal(inner.data.size, 0);
   }
@@ -189,32 +260,55 @@ test('write and read errors are observable without blocking display', async () =
   assert.equal(events.filter((e) => e.type === 'error').length, 2);
 });
 
-test('corrupt records are discarded and refetched', async () => {
-  const storage = new Store();
-  const { runtime, requests } = fakeRuntime();
-  const fresh = () => createLoader({ ...defaults, storage }, runtime, URL);
+test('corrupt metadata, bodies, and missing files are discarded and refetched', async () => {
+  const { runtime, files, requests } = fakeRuntime();
+  const fresh = () => createLoader(defaults, runtime, URL);
   const initial = fresh();
   await initial.preload(url);
   await initial.flush();
-  const [key, raw] = [...storage.data][0]!;
+  const [key, original] = [...files][0]!;
   for (const broken of [
-    'bad json',
-    JSON.stringify({ ...JSON.parse(raw), html: 'changed' }),
-    JSON.stringify({ ...JSON.parse(raw), key: 'different' }),
+    { ...original, metadata: 'bad json' },
+    { ...original, body: 'changed' },
+    {
+      ...original,
+      metadata: JSON.stringify({ ...JSON.parse(original.metadata), key: 'different' }),
+    },
   ]) {
-    storage.setItem(key, broken);
-    const app = fresh();
-    assert.equal((await mount(app)).source, 'network');
-    await app.flush();
-    assert.equal(
-      storage.getItem(key),
-      raw.replace(
-        /"storedAt":\d+/,
-        '"storedAt":' + JSON.parse(storage.getItem(key)!).storedAt,
-      ),
-    );
+    files.set(key, broken);
+    const client = fresh();
+    assert.equal((await mount(client)).source, 'network');
+    await client.flush();
+    assert.equal(files.get(key)?.body, original.body);
   }
   assert.equal(requests.length, 4);
+});
+
+test('an optional index controls reuse without changing the unindexed cache', async () => {
+  const storage = new Store();
+  const { runtime, files } = fakeRuntime();
+  const indexed = () => createLoader({ ...defaults, storage }, runtime, URL);
+  const first = indexed();
+  await first.preload(url);
+  await first.flush();
+  const key = [...storage.data.keys()][0]!;
+  assert.match(storage.getItem(key)!, /^[a-f0-9]{64}$/);
+  storage.data.clear();
+  const afterClear = indexed();
+  assert.equal((await afterClear.preload(url)).source, 'network');
+  await afterClear.flush();
+  storage.setItem(key, '0'.repeat(64));
+  const changed = indexed();
+  assert.equal((await changed.preload(url)).source, 'network');
+  await changed.flush();
+  const plain = createLoader(defaults, runtime, URL);
+  assert.equal((await plain.preload(url)).source, 'network');
+  await plain.flush();
+  assert.equal(files.size, 2);
+  await plain.invalidate(url);
+  assert.equal(files.size, 1);
+  files.clear();
+  assert.equal((await indexed().preload(url)).source, 'network');
 });
 
 test('only the agreed response marker opts into persistence', async () => {
@@ -268,7 +362,7 @@ test('invalidate during download suppresses an obsolete response and orders late
   const delayed = deferred<WebAppResponse>();
   let first = true;
   const started = deferred<void>();
-  const { runtime } = fakeRuntime(() => {
+  const { runtime, files } = fakeRuntime(() => {
     if (first) {
       first = false;
       started.resolve();
@@ -285,13 +379,13 @@ test('invalidate during download suppresses an obsolete response and orders late
   delayed.resolve(html('old'));
   await assert.rejects(old, /invalidated/);
   await app.flush();
-  assert.equal(JSON.parse([...storage.data.values()][0]!).html, 'later');
+  assert.equal([...files.values()][0]!.body, 'later');
 });
 
 test('fresh memory wins during background revalidation and the next launch gets the update', async () => {
   const second = deferred<WebAppResponse>();
   const saved = deferred<void>();
-  const { runtime, requests } = fakeRuntime((_url, headers) =>
+  const { runtime, requests, documents } = fakeRuntime((_url, headers) =>
     headers['if-none-match'] ? second.promise : html('r1', { etag: '"v1"' }),
   );
   const storage = new Store();
@@ -317,7 +411,7 @@ test('fresh memory wins during background revalidation and the next launch gets 
   await saved.promise;
   const next = await mount(createLoader({ ...defaults, storage }, runtime, URL));
   assert(next.kind === 'inline');
-  assert.equal(await runtime.readHTML(next.document.id), 'r2');
+  assert.equal(documents.get(next.document.id), 'r2');
 });
 
 test('expired cached ETag supports blocking 304 and native eviction retry', async () => {

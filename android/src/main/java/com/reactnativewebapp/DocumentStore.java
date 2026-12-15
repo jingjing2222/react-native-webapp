@@ -5,7 +5,6 @@ import com.facebook.react.bridge.Arguments;
 import com.facebook.react.bridge.WritableMap;
 import java.nio.ByteBuffer;
 import java.nio.charset.StandardCharsets;
-import java.security.MessageDigest;
 import java.util.UUID;
 
 final class DocumentStore {
@@ -42,16 +41,12 @@ final class DocumentStore {
     }
     // Reject malformed UTF-8 before exposing an opaque handle for execution.
     StandardCharsets.UTF_8.newDecoder().decode(ByteBuffer.wrap(bytes));
-    byte[] digest = MessageDigest.getInstance("SHA-256").digest(bytes);
-    StringBuilder hex = new StringBuilder(64);
-    for (byte b : digest) {
-      hex.append(DIGITS.charAt((b & 0xff) >>> 4)).append(DIGITS.charAt(b & 15));
-    }
+    String digest = DocumentFiles.sha256(bytes);
     String id = UUID.randomUUID().toString();
     entries.put(id, new Document(url, bytes));
     WritableMap ref = Arguments.createMap();
     ref.putString("id", id);
-    ref.putString("sha256", hex.toString());
+    ref.putString("sha256", digest);
     ref.putInt("size", bytes.length);
     return ref;
   }

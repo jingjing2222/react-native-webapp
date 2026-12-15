@@ -99,8 +99,16 @@ export function configure(options: LoaderOptions, parse: URLParser) {
       .sort()
       .map((k) => [k, headers[k]]);
     const key =
-      'rnwa:v1:' +
-      JSON.stringify([namespace, canonical, variant, responseName, responseValue]);
+      'rnwa:v2:' +
+      JSON.stringify([
+        namespace,
+        canonical,
+        variant,
+        responseName,
+        responseValue,
+        options.publicKey ?? null,
+        !!options.storage,
+      ]);
     return { url: canonical, displayURL, key, headers };
   }
   return {

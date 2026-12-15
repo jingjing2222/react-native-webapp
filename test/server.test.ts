@@ -61,10 +61,13 @@ async function serverResponse() {
 }
 
 test('the release key binds the origin, path, query, digest and replayed policy headers', async () => {
-  const { runtime } = fakeRuntime();
   const response = await serverResponse();
   const client = (request: typeof response) =>
-    createLoader({ ...defaults, publicKey: pinned, request: () => request }, runtime, URL);
+    createLoader(
+      { ...defaults, publicKey: pinned, request: () => request },
+      fakeRuntime().runtime,
+      URL,
+    );
   assert.equal((await client(response).preload(url + '#ok')).kind, 'inline');
   await assert.rejects(client(response).preload(url + 'extra'), /signature/);
   await assert.rejects(client({ ...response, html: 'tampered' }).preload(url), /signature/);
@@ -77,21 +80,21 @@ test('the release key binds the origin, path, query, digest and replayed policy 
   );
 });
 
-test('recomputing a KV digest cannot bypass a pinned key', async () => {
-  const { runtime, requests } = fakeRuntime(serverResponse);
+test('recomputing file and index digests cannot bypass a pinned key', async () => {
+  const { runtime, requests, files } = fakeRuntime(serverResponse);
   const storage = new Store();
   const make = () => createLoader({ ...defaults, storage, publicKey: pinned }, runtime, URL);
   const first = make();
   await first.preload(url);
   await first.flush();
-  const [key, old] = [...storage.data][0]!;
-  const value = JSON.parse(old);
-  value.html = 'replacement';
-  value.sha256 = createHash('sha256').update(value.html).digest('hex');
-  storage.setItem(key, JSON.stringify(value));
+  const [key, old] = [...files][0]!;
+  const body = 'replacement';
+  const sha256 = createHash('sha256').update(body).digest('hex');
+  files.set(key, { body, metadata: JSON.stringify({ ...JSON.parse(old.metadata), sha256 }) });
+  storage.setItem(key, sha256);
   const second = make();
   assert.equal((await second.preload(url)).source, 'network');
   await second.flush();
   assert.equal(requests.length, 2);
-  assert.equal(JSON.parse(storage.getItem(key)!).html, opts.inlineHtml);
+  assert.equal(files.get(key)?.body, opts.inlineHtml);
 });

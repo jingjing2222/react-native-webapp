@@ -39,6 +39,8 @@ import org.json.JSONObject;
 
 @ReactModule(name = RNWebAppModule.NAME)
 public final class RNWebAppModule extends NativeWebAppSpec {
+  private final DocumentFiles files;
+  private final ExecutorService fileWorker = Executors.newSingleThreadExecutor();
   private final DocumentStore documents = new DocumentStore();
   private final ExecutorService worker = Executors.newFixedThreadPool(3);
   private final OkHttpClient http = new OkHttpClient.Builder()
@@ -47,9 +49,11 @@ public final class RNWebAppModule extends NativeWebAppSpec {
 
   RNWebAppModule(ReactApplicationContext context) {
     super(context);
+    files = new DocumentFiles(context.getCacheDir());
   }
 
   @Override public void invalidate() {
+    fileWorker.shutdown();
     worker.shutdownNow();
     http.dispatcher().cancelAll();
     documents.clear();
@@ -59,7 +63,11 @@ public final class RNWebAppModule extends NativeWebAppSpec {
   private interface Task { Object run() throws Exception; }
 
   private void background(Promise promise, Task task) {
-    worker.execute(() -> {
+    schedule(worker, promise, task);
+  }
+
+  private static void schedule(ExecutorService executor, Promise promise, Task task) {
+    executor.execute(() -> {
       try { promise.resolve(task.run()); }
       catch (Exception error) { promise.reject("RNWA_DOCUMENT", error); }
     });
@@ -118,11 +126,31 @@ public final class RNWebAppModule extends NativeWebAppSpec {
     background(promise, () -> documents.put(url, html.getBytes(StandardCharsets.UTF_8), (int) maxBytes));
   }
 
-  @Override public void readHTML(String id, Promise promise) {
-    background(promise, () -> {
-      var document = documents.get(id);
-      if (document == null) throw new IOException("Document evicted");
-      return new String(document.bytes, StandardCharsets.UTF_8);
+  @Override public void restoreDocument(String key, String url, double maxBytes, Promise promise) {
+    schedule(fileWorker, promise, () -> {
+      int limit = Math.min(DocumentStore.MAX_BYTES, (int) maxBytes);
+      DocumentFiles.Saved saved = files.read(key, limit);
+      if (saved == null) return null;
+      WritableMap reply = Arguments.createMap();
+      reply.putString("metadata", saved.metadata);
+      reply.putMap("document", documents.put(url, saved.body, limit));
+      return reply;
+    });
+  }
+
+  @Override public void persistDocument(String key, String id, String metadata, Promise promise) {
+    var document = documents.get(id);
+    schedule(fileWorker, promise, () -> {
+      if (document == null) throw new IOException("Document evicted before persistence");
+      files.write(key, metadata, document.bytes);
+      return null;
+    });
+  }
+
+  @Override public void removeDocument(String key, Promise promise) {
+    schedule(fileWorker, promise, () -> {
+      files.remove(key);
+      return null;
     });
   }
 

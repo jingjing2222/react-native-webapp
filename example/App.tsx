@@ -2,21 +2,11 @@ import React, { useRef } from 'react';
 import { Button, SafeAreaView } from 'react-native';
 import { origin, publicKey } from './deployment';
 import WebView from 'react-native-webview';
-import { createWebApp, type Storage } from '../src';
-
-// Pass AsyncStorage directly, or adapt an MMKV instance with createMMKVStorage.
-// This example intentionally keeps the store in memory.
-const map = new Map<string, string>();
-const storage: Storage = {
-  getItem: (key) => map.get(key),
-  setItem: (key, value) => map.set(key, value),
-  removeItem: (key) => map.delete(key),
-};
+import { createWebApp } from '../src';
 
 const uri = origin + '/';
 export const webApp = createWebApp({
   origins: [origin],
-  storage,
   publicKey,
   requireInline: true,
   shouldHandle: (url) => url === uri,

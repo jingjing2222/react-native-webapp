@@ -1,6 +1,6 @@
 export type MaybePromise<T> = T | PromiseLike<T>;
 
-/** A string KV store. Methods are always invoked on their original receiver. */
+/** Optional digest index. Methods are always invoked on their original receiver. */
 export interface Storage {
   getItem(key: string): MaybePromise<string | null | undefined>;
   setItem(key: string, value: string): MaybePromise<unknown>;
@@ -45,7 +45,7 @@ export type WebAppEvent =
 export interface LoaderOptions {
   /** Exact HTTPS origins owned by the app. No wildcards or paths. */
   origins: readonly string[];
-  /** Omit for a memory-only client. */
+  /** Optional app-owned index of 64-character digests. The native file cache always owns HTML. */
   storage?: Storage;
   /** Change to isolate accounts, environments or incompatible runtimes. */
   namespace?: string;
@@ -95,7 +95,13 @@ export interface Runtime {
     maxBytes: number,
   ): Promise<NativeReply>;
   importHTML(url: string, html: string, maxBytes: number): Promise<DocumentRef>;
-  readHTML(id: string): Promise<string>;
+  restoreDocument(
+    key: string,
+    url: string,
+    maxBytes: number,
+  ): Promise<{ metadata: string; document: DocumentRef } | null>;
+  persistDocument(key: string, id: string, metadata: string): Promise<void>;
+  removeDocument(key: string): Promise<void>;
   contains(id: string): boolean;
   verifySignature(key: string, payload: string, signature: string): Promise<boolean>;
   display(tag: number, id: string, url: string, headers: string): Promise<void>;

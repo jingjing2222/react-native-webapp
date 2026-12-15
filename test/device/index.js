@@ -41,7 +41,8 @@ function App() {
       const ready = await native.preload(url);
       if (ready.kind !== 'inline') throw new Error('Expected inline preload');
       await native.flush();
-      if (kv.size !== 1) throw new Error('Missing KV entry');
+      if (kv.size !== 1 || !/^[0-9a-f]{64}$/.test([...kv.values()][0]))
+        throw new Error('Expected only a document digest in KV');
       next(0);
     }
     start().catch((e) => report('failure', String(e)));

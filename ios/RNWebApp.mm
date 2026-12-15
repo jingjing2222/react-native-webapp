@@ -1,3 +1,4 @@
+#import "RNWADocumentFiles.h"
 #import "RNWADownload.h"
 #import <CommonCrypto/CommonDigest.h>
 #import <RNWebAppSpec/RNWebAppSpec.h>
@@ -29,6 +30,8 @@ static WKWebView *FindWebView(UIView *parent)
 @implementation RNWebApp {
   NSCache<NSString *, NSDictionary *> *_documents;
   dispatch_queue_t _worker;
+  dispatch_queue_t _fileWorker;
+  RNWADocumentFiles *_files;
 }
 RCT_EXPORT_MODULE(RNWebApp)
 @synthesize viewRegistry_DEPRECATED = _viewRegistry_DEPRECATED;
@@ -38,6 +41,8 @@ RCT_EXPORT_MODULE(RNWebApp)
 - (instancetype)init
 {
   if ((self = [super init])) {
+    _files = [RNWADocumentFiles new];
+    _fileWorker = dispatch_queue_create("com.reactnativewebapp.files", DISPATCH_QUEUE_SERIAL);
     _documents = [NSCache new];
     _documents.totalCostLimit = 32 * 1024 * 1024;
     _documents.countLimit = 128;
@@ -102,15 +107,49 @@ RCT_EXPORT_MODULE(RNWebApp)
   return @([_documents objectForKey:token] != nil);
 }
 
-- (void)readHTML:(NSString *)token resolve:(RCTPromiseResolveBlock)resolve reject:(RCTPromiseRejectBlock)reject
+- (void)restoreDocument:(NSString *)key url:(NSString *)url maxBytes:(double)maxBytes
+                resolve:(RCTPromiseResolveBlock)resolve reject:(RCTPromiseRejectBlock)reject
 {
-  dispatch_async(_worker, ^{
-    NSData *body = [self->_documents objectForKey:token][@"body"];
-    if (!body) {
-      reject(@"RNWA_DOCUMENT", @"Document evicted", nil);
+  dispatch_async(_fileWorker, ^{
+    NSUInteger limit = MIN((NSUInteger)maxBytes, MaxBytes);
+    NSError *error = nil;
+    NSDictionary *saved = [self->_files read:key limit:limit error:&error];
+    if (!saved) {
+      if (error) reject(@"RNWA_FILE", error.localizedDescription, error);
+      else resolve(nil);
       return;
     }
-    resolve([[NSString alloc] initWithData:body encoding:NSUTF8StringEncoding]);
+    NSDictionary *ref = [self store:saved[@"body"] url:url limit:limit];
+    if (!ref) {
+      reject(@"RNWA_FILE", @"Invalid cached document", nil);
+      return;
+    }
+    resolve(@{@"metadata": saved[@"metadata"], @"document": ref});
+  });
+}
+
+- (void)persistDocument:(NSString *)key id:(NSString *)token metadata:(NSString *)metadata
+                resolve:(RCTPromiseResolveBlock)resolve reject:(RCTPromiseRejectBlock)reject
+{
+  NSData *body = [_documents objectForKey:token][@"body"];
+  if (!body) {
+    reject(@"RNWA_DOCUMENT", @"Document evicted before persistence", nil);
+    return;
+  }
+  dispatch_async(_fileWorker, ^{
+    NSError *error = nil;
+    if ([self->_files write:key metadata:metadata body:body error:&error]) resolve(nil);
+    else reject(@"RNWA_FILE", error.localizedDescription, error);
+  });
+}
+
+- (void)removeDocument:(NSString *)key
+               resolve:(RCTPromiseResolveBlock)resolve reject:(RCTPromiseRejectBlock)reject
+{
+  dispatch_async(_fileWorker, ^{
+    NSError *error = nil;
+    if ([self->_files remove:key error:&error]) resolve(nil);
+    else reject(@"RNWA_FILE", error.localizedDescription, error);
   });
 }
 

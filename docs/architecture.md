@@ -3,7 +3,7 @@
 ```text
 WebApp.preload(url) ─┐
                      ├─ resolve(url, headers) ─┬─ native document handle
-WebView mount ───────┘                         ├─ optional Storage.getItem
+WebView mount ───────┘                         ├─ native file + optional digest index
                                                └─ native GET
                                                     ├─ plain HTML → one handoff
                                                     ├─ marked HTML → verify → display + persist
@@ -26,7 +26,7 @@ Options apply to `createWebApp(options)` and `app.extend(overrides)`. Keep clien
 | --------------------------------- | ------------------------------------------ | ---------------------------------------------------------------------------------------------------------------------------- |
 | `origins`                         | required                                   | Exact HTTPS origins, including ports. Supply ASCII or punycode hostnames.                                                    |
 | `shouldHandle(url)`               | accept in-scope URLs                       | Select public routes. Return false to preserve the original WebView navigation.                                              |
-| `storage`                         | none                                       | A sync or async string KV adapter.                                                                                           |
+| `storage`                         | none                                       | Optional string KV index of digests. Native files always own the bytes.                                                      |
 | `namespace`                       | `default`                                  | Separate channels, storage schema versions and account scopes.                                                               |
 | `headers`                         | none                                       | Public representation headers. Per-source headers override these.                                                            |
 | `requestHeader`, `responseHeader` | `{name:'WebApp-Format',value:'inline-v1'}` | Change either side of content negotiation independently.                                                                     |
@@ -47,14 +47,19 @@ Options apply to `createWebApp(options)` and `app.extend(overrides)`. Keep clien
 
 Only the top-level source GET is eligible. Static HTML, POST bodies, incognito, explicit credentials, unsupported headers and out-of-scope URLs bypass the loader. WebView session cookies are not part of the initial native request. Exclude cookie-dependent endpoints with `shouldHandle`.
 
-The key contains a schema version, namespace, canonical HTTPS URL, sorted normalized request headers and expected format. Both origin and path are significant. Query strings stay in the key. Fragments are restored when displaying and never sent over HTTP. Keys contain those public fields in cleartext. Keep secrets out of URLs and header variants.
+The key contains a schema version, namespace, canonical HTTPS URL, sorted normalized request headers, expected format, verification key and whether an app index is in use. Both origin and path are significant. Query strings stay in the key. Fragments are restored when displaying and never sent over HTTP. Keys contain those public fields in cleartext. Keep secrets out of URLs and header variants.
 
 For a matching preload, pass the same extra headers as the source to `app.preload(url, headers)` or set them on the client. Concurrent callers share one promise per key. A warm document can display while a refresh runs. A later open sees the updated entry. Changing the top-level URL starts a new document and remounts the inner host to isolate stale callbacks.
 
 ### Storage and refresh
 
-[Persistence](../src/core/storage.ts) stores one versioned JSON value per key with HTML, response metadata, digest and timestamp. It queues changes per key. A failed write emits an event and leaves the running document alone. Invalidating drops the client entry, prevents a late fetch from writing it again and orders removal after queued writes. The adapter owns disk quotas, encryption and bulk deletion. Switching namespaces does not delete old records.
+The default lookup order is a native memory handle, a native file, then the server. A file hit avoids downloading the document after an app relaunch. A memory hit also avoids opening the file. Native code computes the body digest and verifies a pinned signature before WebView delivery. The JS loader receives metadata and a handle. There is no native method to export document text to JS. Custom JS transports can still supply HTML in the opposite direction.
 
+- [Android](../android/src/main/java/com/reactnativewebapp/DocumentFiles.java) uses the internal [cache directory](https://developer.android.com/training/data-storage/app-specific#internal-remove-cache). [Apple platforms](../ios/RNWADocumentFiles.m) use [Library/Caches](https://developer.apple.com/library/archive/documentation/FileManagement/Conceptual/FileSystemProgrammingGuide/FileSystemOverview/FileSystemOverview.html). Both use the relative path `react-native-webapp/v2/<sha256-of-key>.rnwa`. The SDK never opens a page-provided path or navigates to a file URL.
+- The versioned file contains four magic bytes (`RNW2`), a big-endian 32-bit metadata length, a UTF-8 JSON manifest of at most 64 KiB, and raw HTML bytes. The manifest binds the cache key, timestamp, response headers and body digest. Both platforms validate lengths before accepting a record. The loader rechecks the key, digest, age, marker, and configured signature or verifier before showing a restored page.
+- A serial native queue writes a complete replacement and commits it atomically. [The JS coordinator](../src/core/storage.ts) orders writes and removals by key across clients in the same runtime. A failed disk write emits an error while the live page remains usable. A corrupt or reclaimed file triggers a fresh request. Pruning after writes keeps at most 128 documents or 64 MiB, favoring recently read files. The OS can reclaim cache space independently.
+- The optional `storage` adapter indexes keys by SHA-256 digest. It receives no document text. An index miss skips the file. A mismatch triggers a fresh request. The index has a distinct cache namespace from the unindexed default. A KV reset does not delete native files or evict an existing memory handle. File pruning can leave an obsolete pointer until the next lookup.
+- Invalidate through the owning client to drop its memory entry, cancel reuse of a late response, and remove the disk record and any index entry. Independent clients can still have active handles. Switch namespaces when changing accounts or trust boundaries. Keep secrets and personalized HTML out of every cache.
 - Only verified, cacheable inline responses are persisted. `private`, `no-store`, `no-cache`, zero lifetime, cookies and unkeyed Vary fields prevent reuse. A response already being delivered to callers can finish. A prepared ordinary response is consumed once.
 - The first reuse after `staleTimeMs` can display the old document and start an update. Expired entries wait for a response. The loader uses the representation's ETag, rechecks a 304 and retries without a validator if the native bytes were evicted.
 - A valid ordinary response during refresh replaces the cached inline entry. An invalid marked response never falls back to executing that body. A failed background update preserves the last accepted entry until expiry.

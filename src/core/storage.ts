@@ -8,77 +8,87 @@ export interface Entry {
   document: DocumentRef;
 }
 
+// Independent clients share the same directory. Do not let an immediately
+// recreated client race a pending write or invalidation in this JS runtime.
+const queues = new WeakMap<Runtime, Map<string, Promise<void>>>();
+
 export function persistence(
-  storage: Storage | undefined,
+  index: Storage | undefined,
   runtime: Runtime,
   maxBytes: number,
   onError: (error: unknown) => void,
 ) {
-  const writes = new Map<string, Promise<void>>();
+  const writes = queues.get(runtime) ?? new Map<string, Promise<void>>();
+  queues.set(runtime, writes);
+  const own = new Set<Promise<void>>();
 
-  // Order storage changes per key, including invalidation during a slow write.
-  function enqueue(key: string, task: (store: Storage) => Promise<void>) {
-    if (!storage) return Promise.resolve();
+  function enqueue(key: string, task: () => Promise<void>) {
     const write = (writes.get(key) ?? Promise.resolve())
-      .then(() => task(storage))
+      .then(task)
       .catch(onError)
       .finally(() => {
+        own.delete(write);
         if (writes.get(key) === write) writes.delete(key);
       });
     writes.set(key, write);
+    own.add(write);
     return write;
   }
 
   function remove(key: string) {
-    return enqueue(key, async (store) => {
-      await store.removeItem(key);
+    return enqueue(key, async () => {
+      try {
+        await runtime.removeDocument(key);
+      } finally {
+        await index?.removeItem(key);
+      }
     });
   }
 
   function put(key: string, entry: Entry, done: () => void) {
-    return enqueue(key, async (store) => {
-      // Let the ready document reach the view before requesting a JS copy.
-      await new Promise<void>((resolve) => setTimeout(resolve, 0));
-      const html = await runtime.readHTML(entry.document.id);
+    return enqueue(key, async () => {
       const {
         storedAt,
         headers,
-        document: { sha256 },
+        document: { id, sha256 },
       } = entry;
-      await store.setItem(key, JSON.stringify({ key, storedAt, headers, sha256, html }));
+      const metadata = JSON.stringify({ key, storedAt, headers, sha256 });
+      // Native retains the bytes by ID and atomically replaces the file off the UI thread.
+      await runtime.persistDocument(key, id, metadata);
+      await index?.setItem(key, sha256);
       done();
     });
   }
 
-  async function get(target: Target): Promise<Entry | undefined> {
-    if (!storage) return;
-    const { key, url } = target;
-    let raw;
-    try {
-      await writes.get(key);
-      raw = await storage.getItem(key);
-    } catch (error) {
-      onError(error);
+  async function get({ key, url }: Target): Promise<Entry | undefined> {
+    const pending = writes.get(key);
+    if (pending) await pending;
+    const expected = index ? await index.getItem(key) : undefined;
+    if (index && expected == null) return;
+    const saved = await runtime.restoreDocument(key, url, maxBytes);
+    if (!saved) {
+      if (index) await index.removeItem(key);
       return;
     }
-    if (raw == null) return;
-    if (raw.length > maxBytes * 6 + 65536)
-      throw new Error('Stored document exceeds size limit');
-    const value = JSON.parse(raw);
+    const { metadata, document } = saved;
+    const value = JSON.parse(metadata);
     if (
       value?.key !== key ||
-      typeof value.html !== 'string' ||
-      value.html.length > maxBytes ||
       !Number.isSafeInteger(value.storedAt) ||
       value.storedAt < 0 ||
       value.storedAt > Date.now()
     ) {
-      throw new Error('Invalid persisted record');
+      throw new Error('Invalid cached metadata');
     }
-    const headers = normalize(value.headers);
-    const document = await runtime.importHTML(url, value.html, maxBytes);
-    if (document.sha256 !== value.sha256) throw new Error('Stored body digest mismatch');
-    return { kind: 'inline', storedAt: value.storedAt, headers, document };
+    if (document.sha256 !== value.sha256 || (index && expected !== document.sha256)) {
+      throw new Error('Cached body digest mismatch');
+    }
+    return {
+      kind: 'inline',
+      storedAt: value.storedAt,
+      headers: normalize(value.headers),
+      document,
+    };
   }
 
   return {
@@ -86,11 +96,10 @@ export function persistence(
     put,
     remove,
     flush: async () => {
-      await Promise.all(writes.values());
+      await Promise.all(own);
     },
   };
 }
-
 /** Accepts react-native-mmkv v4 (remove) or v3 (delete) without importing either. */
 export function createMMKVStorage(
   mmkv: {

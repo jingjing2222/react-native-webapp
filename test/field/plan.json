@@ -1,0 +1,12 @@
+{
+  "name": "public",
+  "rounds": 12,
+  "seed": 733,
+  "layout": {
+    "shell": [0],
+    "script": [4, 16, 32, 64, 128, 256, 512],
+    "image": [4, 8, 16, 32, 64, 128, 256, 512],
+    "later": [16, 64, 128, 512]
+  },
+  "modes": ["first", "return", "preload", "update"]
+}

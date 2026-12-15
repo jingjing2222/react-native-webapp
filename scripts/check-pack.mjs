@@ -1,0 +1,48 @@
+import assert from 'node:assert/strict';
+import { execFileSync } from 'node:child_process';
+
+const output = execFileSync('npm', ['pack', '--dry-run', '--json', '--ignore-scripts'], {
+  encoding: 'utf8',
+});
+const [info] = JSON.parse(output);
+const files = info.files.map((file) => file.path);
+for (const required of [
+  'RNWebApp.podspec',
+  'ios/RNWebApp.mm',
+  'ios/RNWADocumentFiles.m',
+  'ios/RNWADocumentFiles.h',
+  'ios/RNWADocumentStore.m',
+  'ios/RNWADocumentStore.h',
+  'android/src/main/java/com/reactnativewebapp/DocumentFiles.java',
+  'android/src/main/java/com/reactnativewebapp/DocumentType.java',
+  'android/src/main/java/com/reactnativewebapp/RNWebAppModule.java',
+  'android/src/main/java/com/reactnativewebapp/DocumentClient.java',
+  'ios/RNWADownload.m',
+  'android/src/main/java/com/reactnativewebapp/RNWebAppPackage.java',
+  'android/build.gradle',
+  'src/specs/NativeWebApp.ts',
+  'dist/index.js',
+  'dist/index.d.ts',
+  'dist/build/server.js',
+  'dist/build/unplugin.mjs',
+  'dist/build/unplugin.d.mts',
+  'dist/build/server.d.ts',
+  'docs/README.md',
+  'docs/api.md',
+  'docs/loading.md',
+  'docs/build.md',
+  'docs/premount.md',
+  'LICENSE',
+  'README.md',
+])
+  assert(files.includes(required), `Missing ${required}`);
+for (const file of files) {
+  assert(
+    !/(?:^|\/)(?:\.env|\.sandbox|node_modules|local\.properties|\.git)|\.(?:key|pem|crt|jks|keystore|tgz)$/i.test(
+      file,
+    ),
+    file,
+  );
+  assert(!/^(?:demo|test|ops|example|docs\/measurements)\//.test(file), file);
+}
+console.log(`${info.name}@${info.version}: ${files.length} files, ${info.size} bytes packed`);

@@ -14,5 +14,5 @@
     "types": ["react", "node"],
     "forceConsistentCasingInFileNames": true
   },
-  "include": ["src", "example", "test", "demo/main.tsx"]
+  "include": ["src", "example", "test", "demo/main.tsx", "scripts/verify-demo.ts"]
 }

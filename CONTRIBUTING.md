@@ -17,6 +17,8 @@ Supply an EC P-256 signing key from your private deployment environment. For loc
 
 The release script emits a public descriptor under the ignored demo build directory. It includes the signed headers and compressed sizes. Build a new immutable image after every update. Deploy the Compose service through your orchestrator and route the selected hostname to `rnwebapp-server:8080` on the edge network. Health is available at `/healthz`. The root HTML responses bypass shared CDN caches. The deployment should preserve Vary, ETag, CSP and the format and signature headers.
 
+After rebuilding the same revision, run `npm run verify:demo` to check the deployed bytes, pinned signature and conditional requests against the public example. To test your deployment, supply `WEBAPP_ORIGIN` and `WEBAPP_PUBLIC_KEY` from a trusted source.
+
 Check the web and inline representations in both orders. Request a compressed body with `Accept-Encoding: br, gzip` and compare its decoded digest to the build. A request with the inline ETag should receive 304. A web ETag must never satisfy a conditional inline request.
 
 ## Submitting changes

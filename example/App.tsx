@@ -1,5 +1,6 @@
 import React, { useRef } from 'react';
 import { Button, SafeAreaView } from 'react-native';
+import { origin, publicKey } from './deployment';
 import WebView from 'react-native-webview';
 import { createWebApp, type Storage } from '../src';
 
@@ -12,13 +13,11 @@ const storage: Storage = {
   removeItem: (key) => map.delete(key),
 };
 
-const origin = 'https://webapp.jingjing2222.com';
 const uri = origin + '/';
 export const webApp = createWebApp({
   origins: [origin],
   storage,
-  publicKey:
-    'BJq4MbIDW7pHQL6ueJnUNJdW4PIMIBnnPHi1hJglNOKyOx0GvJjoZ+3SfXXzUzAQ7x7ZuoQN1PDDOshFgQJ17yo=',
+  publicKey,
   requireInline: true,
   shouldHandle: (url) => url === uri,
   onEvent: (event) => {

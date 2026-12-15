@@ -1,18 +1,28 @@
 // Copy into an isolated React Native release app. Only the local controller receives results.
 import React, { useEffect, useState } from 'react';
 import { AppRegistry, Text } from 'react-native';
-import AsyncStorage from '@react-native-async-storage/async-storage';
 import WebView from 'react-native-webview';
 import { createWebApp } from 'react-native-webapp';
-import { origin, live } from './testConfig.json';
+import config from './testConfig.json';
+const { origin } = config;
 
 const report = (event, data) =>
   fetch(origin + '/report', { method: 'POST', body: JSON.stringify({ event, data }) });
 let serial = 0;
+const probeScript = `
+(function ready() {
+  const root = document.getElementById('root');
+  if (!root || !root.textContent.includes('Studio collection')) return setTimeout(ready, 20);
+  window.ReactNativeWebView.postMessage(JSON.stringify({painted:true,href:location.href,base:document.baseURI}));
+})();
+true;`;
 
 async function run(present) {
   const plan = await (await fetch(origin + '/plan', { cache: 'no-store' })).json();
   await report('start', { name: plan.name, blocks: plan.blocks.length });
+  const isProbe = plan.name === 'cache';
+  const live =
+    plan.name === 'paced' || isProbe ? (config.replay ?? config.live) : config.live;
   const options = {
     origins: [live.origin],
     publicKey: live.publicKey,
@@ -31,8 +41,6 @@ async function run(present) {
       const uri =
         url + '#' + token + (mode === 'preload' ? 'p' : mode === 'evicted' ? 'e' : 'a');
       let source,
-        storageMs = 0,
-        recordChars = 0,
         preparation = 0,
         stored = false,
         error;
@@ -41,26 +49,17 @@ async function run(present) {
         : createWebApp({
             ...options,
             namespace: namespace + (fresh ? mode : ''),
-            storage: {
-              async getItem(key) {
-                const start = performance.now();
-                const value = await AsyncStorage.getItem(key);
-                storageMs = performance.now() - start;
-                if (value) recordChars = value.length;
-                return value;
-              },
-              async setItem(key, value) {
-                await AsyncStorage.setItem(key, value);
-                recordChars = value.length;
-                stored = true;
-              },
-              removeItem: (key) => AsyncStorage.removeItem(key),
-            },
             onEvent(e) {
-              if (e.type === 'error') error = e.phase + ' ' + String(e.error);
+              if (e.type === 'stored') stored = true;
+              if (e.type === 'error') {
+                if (isProbe && e.phase === 'storage')
+                  void report('recovered', String(e.error));
+                else error = e.phase + ' ' + String(e.error);
+              }
               if (e.type === 'resolved') source = e.result.source;
             },
           });
+      if (plan.probe === 'seed') await client.invalidate(uri);
       if (mode === 'preload') {
         const start = performance.now();
         const result = await client.preload(uri);
@@ -77,13 +76,21 @@ async function run(present) {
         );
         present({
           id: ++serial,
+          probe: isProbe,
           uri,
           client,
           finish(message) {
             const elapsed = performance.now() - started;
-            clearTimeout(timer);
             try {
               const result = JSON.parse(message);
+              if (isProbe && !result.painted) return;
+              clearTimeout(timer);
+              if (isProbe) {
+                if (result.href !== uri || result.base !== uri)
+                  throw Error('URL or base mismatch');
+                resolve({ painted: true, elapsed });
+                return;
+              }
               if (result.error || result.href !== uri)
                 throw Error(result.error || 'Unexpected URL ' + result.href);
               const offset = result.epoch - wall;
@@ -134,14 +141,12 @@ async function run(present) {
         mode,
         token,
         source: source || 'browser',
-        storageMs,
-        recordChars,
         preparation,
         ...data,
       });
-      if (fresh || mode === modes[modes.length - 1]) await client?.invalidate(uri);
+      if (!isProbe && fresh) await client?.invalidate(uri);
     }
-    await createWebApp({ ...options, storage: AsyncStorage, namespace }).invalidate(url);
+    if (!isProbe) await createWebApp({ ...options, namespace }).invalidate(url);
   }
   await report('passed', plan.name);
 }
@@ -158,6 +163,7 @@ function App() {
       nativeConfig={screen.client?.nativeConfig}
       source={{ uri: screen.uri }}
       cacheEnabled={true}
+      injectedJavaScript={screen.probe ? probeScript : undefined}
       onMessage={(e) => screen.finish(e.nativeEvent.data)}
       onError={(e) => screen.fail(e.nativeEvent.description)}
       onHttpError={(e) => screen.fail('HTTP ' + e.nativeEvent.statusCode)}

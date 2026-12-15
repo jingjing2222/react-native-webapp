@@ -1,6 +1,6 @@
 # Developing react-native-webapp
 
-Use Node 24 and npm. Run `npm ci`, `npm run check`, `npm run build:demo`, `npm run check:pack` and `npm run analyze`. The check command covers formatting, strict TypeScript, JS behavior, the React adapter, signing and a Vite production build. The [device checks](./test/device/README.md) exercise the compiled iOS and Android modules.
+Use Node 24 and npm. Run `npm ci`, `npm run check`, `npm run build:demo`, `npm run check:pack` and `npm run analyze`. The check command covers formatting, strict TypeScript, JS behavior, the React adapter, signing and a Vite production build. Run `npm run test:files` with JDK 17. On macOS with the Apple toolchain installed the same command also tests the Apple implementation and checks cross-platform file compatibility. See [the comparison procedure](./test/field/README.md) to reproduce the deployed experiment. The [device checks](./test/device/README.md) exercise the compiled iOS and Android modules.
 
 ## Demo deployment
 

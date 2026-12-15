@@ -1,6 +1,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { crc32, inflateSync } from 'node:zlib';
+import { estimate, mix } from './model.mjs';
 import { catalog, picture } from './assets.mjs';
 import { check, fromCSV, pairs, quantile, toCSV } from './data.mjs';
 
@@ -80,8 +81,55 @@ test('trial checks retain cache misses, reject duplicates and detect incorrect t
   const checkRows = (rows) => check(rows, sizes, { complete: false });
   assert.deepEqual(fromCSV(toCSV([row])), [row]);
   assert.deepEqual(checkRows([row]).warnings, []);
+  const appleRow = { ...row, wire: 0, transfer: 300, cached: 0 };
+  assert.equal(checkRows([appleRow]).warnings.length, 1);
+  const appleChecks = (r) => check([r], sizes, { complete: false, platform: 'ios' }).warnings;
+  assert.deepEqual(appleChecks(appleRow), []);
+  assert.deepEqual(appleChecks({ ...appleRow, transfer: 0, cached: 1 }), []);
+  assert.equal(appleChecks({ ...appleRow, transfer: 301 }).length, 1);
+  assert.equal(appleChecks({ ...appleRow, mode: 'first', source: 'network' }).length, 1);
+  const changedSize = check(
+    [{ ...row, mode: 'first', source: 'network', transfer: 16331, wire: 16031, cached: 0 }],
+    sizes,
+    { complete: false, platform: 'ios' },
+  );
+  assert.equal(changedSize.byteDifferences, 1);
+  assert.equal(changedSize.cacheExceptions, 0);
   assert.equal(checkRows([{ ...row, cached: 0, transfer: 16300 }]).warnings.length, 1);
   assert.throws(() => checkRows([row, row]), /duplicate/);
   assert.throws(() => checkRows([{ ...row, tapFcp: 98 }]));
   assert.throws(() => check([row], sizes), /Missing/);
+});
+
+test('cache and click models combine means and omit one paired round at a time', () => {
+  const a = mix([
+    [50, -10],
+    [10, -30],
+    [30, -20],
+  ]);
+  assert.deepEqual(a.benefits, [30, 17.5, 5, -7.5, -20]);
+  assert.deepEqual(a.range, [-2.5, 12.5]);
+  assert.equal(a.crossover, 0.6);
+  assert.equal(
+    mix([
+      [10, 2],
+      [25, 7],
+    ]).crossover,
+    null,
+  );
+  const rows = [0, 1].flatMap((round) =>
+    ['inline', 'split'].map((variant) => ({
+      round,
+      kind: 'later',
+      size: 64,
+      mode: 'first',
+      variant,
+      tapFcp: variant === 'inline' ? 220 : 190,
+      action: variant === 'inline' ? 20 : 120,
+    })),
+  );
+  const b = estimate(rows, 'later', 64, 'tapFcp', 'clickRate');
+  assert.equal(b.crossover, 0.3);
+  assert.equal(b.benefits[2], 20);
+  assert.throws(() => mix([[0, 1]]));
 });

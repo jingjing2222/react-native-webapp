@@ -22,7 +22,9 @@ For an Android emulator, run `adb -s "$SERIAL" reverse tcp:34687 tcp:34687`. In 
 
 Remove the reverse mapping and dispose of the test app, trust material and emulator after the run. Never ship this test network configuration.
 
-## Payload experiment
+## Historical payload experiment
+
+The published Map timings used [this earlier revision](https://github.com/jingjing2222/react-native-webapp/tree/cb7b115). The current package sends only a small digest to the optional JS index. For current device measurements use the [file cache experiment](../field/README.md).
 
 Use [benchmark.js](./benchmark.js) as the app entry instead and append `--benchmark` to the server command. Keep the server running between trials. The fixture generates four signed pages from the demo build. To include a public preflight, set `TEST_PUBLIC_ORIGIN` and `TEST_PUBLIC_KEY` to a trusted origin and its pinned public point before starting the server.
 

@@ -1,7 +1,7 @@
 {
   "name": "react-native-webapp",
   "version": "0.1.0",
-  "description": "Preload URL-based web apps in react-native-webview and persist verified inline HTML with your own storage.",
+  "description": "Preload URL-based web apps in react-native-webview and cache verified inline HTML in native files.",
   "license": "MIT",
   "author": "jingjing2222",
   "repository": {
@@ -60,8 +60,9 @@
     "verify:demo": "tsx scripts/verify-demo.ts",
     "release:field": "node demo/release.mjs && node test/field/build.mjs && node test/field/check.mjs",
     "analyze:field": "node test/field/analyze.mjs",
-    "check:field": "node test/field/analyze.mjs --check && node test/field/analyze.mjs --check --paced",
-    "verify:field": "tsx test/field/verify.ts"
+    "check:field": "node test/field/analyze.mjs --check && node test/field/analyze.mjs --check --paced && node test/field/analyze.mjs --check --ios && node test/field/analyze.mjs --check --ios --paced && node test/field/restore.mjs --check && node test/field/pacing.mjs && node test/field/pacing.mjs --ios",
+    "verify:field": "tsx test/field/verify.ts",
+    "test:files": "sh test/files/run.sh"
   },
   "peerDependencies": {
     "parse5": "^7.3.0 || ^8.0.0",

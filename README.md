@@ -2,7 +2,7 @@
 
 Preload a URL, then open it in your existing [React Native WebView](https://github.com/react-native-webview/react-native-webview). A compatible server can return a single HTML document with its JavaScript and CSS inline. The next visit can use native memory or a verified file in the app cache. HTML stays native from the network or disk to the WebView.
 
-[Live calculator](https://webapp.jingjing2222.com/) · [Architecture](./docs/architecture.md) · [What to inline](./docs/budget.md) · [한국어](./docs/ko.md) · [MIT](./LICENSE)
+[Live calculator](https://webapp.jingjing2222.com/) · [Architecture](./docs/architecture.md) · [What to inline](./docs/budget.md) · [Device measurements](./test/field/README.md) · [한국어](./docs/ko.md) · [MIT](./LICENSE)
 
 ```tsx
 import WebView from 'react-native-webview';

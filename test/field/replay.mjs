@@ -2,7 +2,7 @@
 // over loopback TLS and schedule bytes at a fixed rate per response.
 import { createServer } from 'node:https';
 import { generateKeyPairSync, sign, createHash } from 'node:crypto';
-import { readFileSync, writeFileSync } from 'node:fs';
+import { readFileSync, writeFileSync, existsSync } from 'node:fs';
 import { join } from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
 import { signaturePayload } from '../../dist/core/protocol.js';
@@ -83,9 +83,12 @@ const server = createServer(
   },
 );
 server.listen(34688, '127.0.0.1', () => {
+  const path = join(app, 'testConfig.json');
+  const live = existsSync(path) ? JSON.parse(readFileSync(path, 'utf8')).live : undefined;
+  const replay = { origin, publicKey: point };
   writeFileSync(
-    join(app, 'testConfig.json'),
-    JSON.stringify({ origin: 'https://localhost:34687', live: { origin, publicKey: point } }),
+    path,
+    JSON.stringify({ origin: 'https://localhost:34687', live: live ?? replay, replay }),
   );
   console.log('Ready', latency, 'ms', mbps, 'Mbps per response');
 });

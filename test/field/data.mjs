@@ -3,27 +3,31 @@ import { readFileSync } from 'node:fs';
 
 export const plan = JSON.parse(readFileSync(new URL('./plan.json', import.meta.url)));
 export const docs = new URL('../../docs/measurements/', import.meta.url);
-const fields =
+const legacyFields =
   'round,kind,size,variant,mode,source,tapFcp,tapReady,offset,fcp,ready,lcp,action,elapsed,preparation,storageMs,recordChars,requests,cached,wire,transfer,assetMs,lastByte'.split(
     ',',
   );
+const fields = legacyFields.filter((f) => f !== 'recordChars' && f !== 'storageMs');
 const strings = new Set(['kind', 'variant', 'mode', 'source']);
 const key = (...parts) => parts.join('/');
-export const toCSV = (rows) =>
+export const toCSV = (rows, columns = rows[0]?.recordChars != null ? legacyFields : fields) =>
   [
-    fields.join(','),
+    columns.join(','),
     ...rows.map((row) =>
-      fields.map((name) => (strings.has(name) ? row[name] : +row[name].toFixed(3))).join(','),
+      columns
+        .map((name) => (strings.has(name) ? row[name] : +row[name].toFixed(3)))
+        .join(','),
     ),
   ].join('\n') + '\n';
 export function fromCSV(text) {
   const [header, ...lines] = text.trim().split('\n');
-  assert.equal(header, fields.join(','));
+  const columns = header === legacyFields.join(',') ? legacyFields : fields;
+  assert.equal(header, columns.join(','));
   return lines.map((line) => {
     const values = line.split(',');
-    assert.equal(values.length, fields.length);
+    assert.equal(values.length, columns.length);
     return Object.fromEntries(
-      fields.map((name, i) => [name, strings.has(name) ? values[i] : +values[i]]),
+      columns.map((name, i) => [name, strings.has(name) ? values[i] : +values[i]]),
     );
   });
 }
@@ -35,7 +39,23 @@ export function readLog(path) {
     .map((line) => JSON.parse(line));
   return { events, rows: events.filter((e) => e.event === 'sample').map((e) => e.data) };
 }
-export function check(rows, sizes, { complete = true } = {}) {
+// The simulator sometimes reports 300 bytes of header overhead for a cache hit
+// with no encoded body. Retain both raw counters and verify against replay logs.
+export function cachedResources(row, platform) {
+  const { requests, cached, wire, transfer } = row;
+  if (
+    platform === 'ios' &&
+    requests > 0 &&
+    wire === 0 &&
+    cached >= 0 &&
+    cached <= requests &&
+    transfer === (requests - cached) * 300
+  ) {
+    return requests;
+  }
+  return cached;
+}
+export function check(rows, sizes, { complete = true, platform = 'android' } = {}) {
   const expected = new Set();
   const assets = new Map(sizes.map((s) => [key(s.kind, s.size, s.variant), s.asset]));
   for (let round = 0; round < plan.rounds; round++) {
@@ -74,18 +94,35 @@ export function check(rows, sizes, { complete = true } = {}) {
             : 'network',
       id,
     );
-    assert.equal(row.recordChars > 0, variant !== 'browser', id);
+    if (row.recordChars != null) assert.equal(row.recordChars > 0, variant !== 'browser', id);
     assert.equal(row.preparation > 0, mode === 'preload', id);
     assert.equal(row.action > 0, kind === 'later', id);
     const warm = ['return', 'update', 'webWarm'].includes(mode);
     const count = variant === 'inline' ? 0 : kind === 'shell' ? 2 : 1;
-    if (
+    const hits = cachedResources(row, platform);
+    const webKitHit =
+      platform === 'ios' &&
+      warm &&
+      hits === count &&
+      wire === 0 &&
+      transfer === (count - cached) * 300;
+    const asset = assets.get(key(kind, size, variant === 'browser' ? 'split' : variant));
+    const cacheMismatch =
       requests !== count ||
-      cached !== (warm ? count : 0) ||
-      transfer > 0 !== (count > 0 && !warm) ||
-      wire !== assets.get(key(kind, size, variant === 'browser' ? 'split' : variant))
-    ) {
-      warnings.push({ id, requests, cached, wire, transfer });
+      hits !== (warm ? count : 0) ||
+      (!webKitHit && transfer > 0 !== (count > 0 && !warm));
+    const byteMismatch = !webKitHit && wire !== asset;
+    if (cacheMismatch || byteMismatch) {
+      warnings.push({
+        id,
+        requests,
+        cached,
+        wire,
+        transfer,
+        asset,
+        cacheMismatch,
+        byteMismatch,
+      });
     }
   }
   if (complete)
@@ -94,7 +131,12 @@ export function check(rows, sizes, { complete = true } = {}) {
       0,
       'Missing samples, starting at ' + expected.values().next().value,
     );
-  return { warnings, missing: expected.size };
+  return {
+    warnings,
+    missing: expected.size,
+    cacheExceptions: warnings.filter((w) => w.cacheMismatch).length,
+    byteDifferences: warnings.filter((w) => w.byteMismatch).length,
+  };
 }
 
 export function quantile(values, q = 0.5) {
@@ -137,8 +179,8 @@ export function pairs(rows, kind, size, mode, metric) {
     losses: deltas.filter((d) => d < 0).length,
   };
 }
-export function load(prefix = 'field') {
-  const rows = fromCSV(readFileSync(new URL(prefix + '-android.csv', docs), 'utf8'));
+export function load(prefix = 'field', platform = 'android') {
+  const rows = fromCSV(readFileSync(new URL(prefix + '-' + platform + '.csv', docs), 'utf8'));
   const sizes = JSON.parse(readFileSync(new URL('field-sizes.json', docs)));
-  return { rows, sizes, ...check(rows, sizes) };
+  return { rows, sizes, ...check(rows, sizes, { platform }) };
 }

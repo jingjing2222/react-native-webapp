@@ -14,7 +14,24 @@ function makePlan({
   modes = ['first', 'return', 'preload', 'update'],
   web = true,
   skipBlocks = 0,
+  probe,
 }) {
+  if (name === 'cache')
+    return {
+      name,
+      probe,
+      blocks: [
+        {
+          kind: 'shell',
+          size: 0,
+          variant: 'inline',
+          round: 0,
+          token: 'relaunch',
+          path: '/field/v1/shell/0/inline',
+          modes: [probe === 'restore' ? 'return' : 'first'],
+        },
+      ],
+    };
   const run = randomBytes(4).toString('hex');
   const rand = () => {
     seed = (Math.imul(seed, 1664525) + 1013904223) >>> 0;

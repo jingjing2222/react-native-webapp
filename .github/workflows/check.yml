@@ -18,9 +18,19 @@ jobs:
           cache: npm
       - run: npm ci
       - run: npm run check
+      - run: npm run test:files
       - run: npm run build:demo
       - run: npm run analyze
+      - run: npm run release:field
+      - run: npm run check:field
       - name: Check the Android module schema
         run: node node_modules/react-native/scripts/generate-codegen-artifacts.js -p . -t android -o .sandbox/codegen -s library
       - name: Check package contents
         run: npm run check:pack
+
+  apple-cache:
+    runs-on: macos-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+      - run: sh test/files/run.sh

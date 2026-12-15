@@ -103,6 +103,9 @@ export function fakeRuntime(
     async startupFailed() {
       return false;
     },
+    async readFCP() {
+      return 42;
+    },
     async verifySignature(key, payload, sig) {
       const bytes = Buffer.from(key, 'base64');
       const point = createPublicKey({

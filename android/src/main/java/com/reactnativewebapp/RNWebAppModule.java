@@ -200,21 +200,44 @@ public final class RNWebAppModule extends NativeWebAppSpec {
     UiThreadUtil.runOnUiThread(() -> displayWhenMounted((int) tag, document, url, headers, 60, promise));
   }
 
-  // Only read a boolean from the initial page. No message handler or JS interface is exposed.
   @Override public void startupFailed(double tag, String url, Promise promise) {
+    probe(tag, url, false, promise);
+  }
+
+  @Override public void readFCP(double tag, String url, Promise promise) {
+    probe(tag, url, true, promise);
+  }
+
+  // Only fixed scalar probes on the original page. No message handler or JS interface.
+  private void probe(double tag, String url, boolean paint, Promise promise) {
+    Object unavailable = paint ? -2.0 : false;
+    String script = paint
+        ? "(()=>{const p=performance.getEntriesByName('first-contentful-paint','paint')[0];"
+            + "return p&&Number.isFinite(p.startTime)?p.startTime:-1})()"
+        : "window.__RNWA_BOOT_ERROR__ === true";
     UiThreadUtil.runOnUiThread(() -> {
       try {
         var manager = UIManagerHelper.getUIManagerForReactTag(getReactApplicationContext(), (int) tag);
         WebView view = manager == null ? null : webView(manager.resolveView((int) tag));
         if (view == null || !url.equals(view.getUrl()) || !view.getSettings().getJavaScriptEnabled()) {
-          promise.resolve(false);
+          promise.resolve(unavailable);
           return;
         }
-        view.evaluateJavascript("window.__RNWA_BOOT_ERROR__ === true",
-            result -> promise.resolve("true".equals(result) && url.equals(view.getUrl())));
+        view.evaluateJavascript(script, result -> {
+          if (result == null || !url.equals(view.getUrl())) promise.resolve(unavailable);
+          else if (!paint) promise.resolve("true".equals(result));
+          else {
+            try {
+              double value = Double.parseDouble(result);
+              promise.resolve(Double.isFinite(value) ? value : unavailable);
+            } catch (NumberFormatException ignored) {
+              promise.resolve(unavailable);
+            }
+          }
+        });
       } catch (RuntimeException ignored) {
         // A view can disappear after the finish event. Only an explicit failure triggers a retry.
-        promise.resolve(false);
+        promise.resolve(unavailable);
       }
     });
   }

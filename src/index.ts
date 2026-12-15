@@ -4,6 +4,7 @@ import { bindWebApp, type WebApp, type WebAppOptions } from './adapter';
 import NativeWebApp from './specs/NativeWebApp';
 
 export type { NativeConfig, WebApp, WebAppOptions } from './adapter';
+export type { WebAppPerformance } from './core/performance';
 export type {
   Header,
   Headers,

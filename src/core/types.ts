@@ -112,6 +112,7 @@ export interface Runtime {
   verifySignature(key: string, payload: string, signature: string): Promise<boolean>;
   display(tag: number, id: string, url: string, headers: string): Promise<void>;
   startupFailed(tag: number, url: string): Promise<boolean>;
+  readFCP(tag: number, url: string): Promise<number>;
 }
 
 export interface Target {

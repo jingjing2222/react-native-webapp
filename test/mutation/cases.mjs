@@ -3,6 +3,7 @@
 const build = 'src/build/unplugin.mts';
 const server = 'src/build/server.ts';
 const adapter = 'src/adapter.tsx';
+const performance = 'src/core/performance.ts';
 const loader = 'src/core/loader.ts';
 const protocol = 'src/core/protocol.ts';
 const storage = 'src/core/storage.ts';
@@ -131,6 +132,44 @@ export const cases = [
   ],
   [adapter, 'Lose the fresh host on a same-URL retry', 'key="web"', ''],
   [adapter, 'Intercept an authenticated WebView', 'props.basicAuthCredential', 'false'],
+  [adapter, 'Keep measuring an unmounted WebView', 'measurement.current?.cancel();', ''],
+  [adapter, 'Hide an automatic retry from telemetry', 'measurement.current?.retry();', ''],
+  [
+    performance,
+    'Report document selection as part of WebView navigation',
+    'navigationMs: end - resolved',
+    'navigationMs: end - start',
+  ],
+  [
+    performance,
+    'Count duplicate finish events as separate measurements',
+    'if (finished || cancelled) return;',
+    'if (cancelled) return;',
+  ],
+  [
+    performance,
+    'Report a missing paint as a zero-duration paint',
+    'value >= 0 ? value : null',
+    'value >= 0 ? value : 0',
+  ],
+  [
+    performance,
+    'Drop a paint that arrives after load',
+    'value === -1 && attempt === 0',
+    'value === -1 && attempt === 2',
+  ],
+  [
+    loader,
+    'Treat all memory hits as preloaded',
+    "result.source === 'memory' && slot.preloadedId === result.document.id",
+    "result.source === 'memory'",
+  ],
+  [
+    'src/build/chunks.mts',
+    'Resolve lazy stylesheets against a data URL',
+    "member.property.name === 'resolve'",
+    "member.property.name === 'notResolve'",
+  ],
   [
     loader,
     'Discard an updated release after a stale startup error',

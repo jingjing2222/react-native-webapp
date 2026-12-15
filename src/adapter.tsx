@@ -9,11 +9,14 @@ import React, {
 } from 'react';
 import type { WebViewProps } from 'react-native-webview';
 import { createLoader, RequestError } from './core/loader';
+import { measureLoad, type WebAppPerformance } from './core/performance';
 import { FORMAT, replayHeaders } from './core/protocol';
 import type { Headers, LoaderOptions, Runtime, Target, URLParser } from './core/types';
 
 export type NativeConfig = NonNullable<WebViewProps['nativeConfig']>;
 export interface WebAppOptions extends LoaderOptions {
+  /** Observe the initial mount, including any browser recovery, without delaying onLoad. */
+  onPerformance?: (sample: WebAppPerformance) => void;
   /** Decorate an existing native component, props and view manager. */
   nativeConfig?: NativeConfig;
 }
@@ -144,6 +147,7 @@ export function bindWebApp(options: WebAppOptions, bindings: Bindings): WebApp {
     const view = useRef<unknown>(null);
     const latest = useRef(hostProps);
     const initial = useRef<{ id: string; checking: boolean } | null>(null);
+    const measurement = useRef<ReturnType<typeof measureLoad> | null>(null);
     const retired = useRef(false);
     useLayoutEffect(() => {
       latest.current = hostProps;
@@ -159,11 +163,15 @@ export function bindWebApp(options: WebAppOptions, bindings: Bindings): WebApp {
     function fail(error: unknown, retry: boolean) {
       if (retired.current) return;
       initial.current = null;
-      if (retry && !options.requireInline) direct();
-      else
+      if (retry && !options.requireInline) {
+        measurement.current?.retry();
+        direct();
+      } else {
+        measurement.current?.complete('error', null, target.displayURL);
         latest.current.onLoadingError?.(
           loadError(target.displayURL, bindings.tag(view.current), error),
         );
+      }
     }
 
     function failedStartup(error: Error) {
@@ -187,10 +195,13 @@ export function bindWebApp(options: WebAppOptions, bindings: Bindings): WebApp {
     useLayoutEffect(() => {
       let current = true;
       retired.current = false;
+      if (options.onPerformance)
+        measurement.current = measureLoad(target.url, runtime, options.onPerformance);
       let phase: 'load' | 'display' = 'load';
       async function mount() {
         const result = await loader.acquire(target, 'mount');
         if (!current) return;
+        measurement.current?.resolved(result);
         if (result.kind === 'passthrough') {
           direct();
           return;
@@ -215,11 +226,23 @@ export function bindWebApp(options: WebAppOptions, bindings: Bindings): WebApp {
       return () => {
         current = false;
         retired.current = true;
+        measurement.current?.cancel();
+        measurement.current = null;
         initial.current = null;
       };
     }, []);
 
     const { source, newSource, ...rest } = hostProps;
+    const matches = (url?: string) => url === target.displayURL || url === target.url;
+    const measuredFinish = (event: Event, end?: number) => {
+      if (matches(event.nativeEvent.url))
+        measurement.current?.complete(
+          'loaded',
+          bindings.tag(view.current),
+          target.displayURL,
+          end,
+        );
+    };
     if (passthrough) {
       // A fresh host avoids the WebView's same-URL navigation suppression.
       // There are no SDK retry handlers on this browser navigation.
@@ -230,11 +253,25 @@ export function bindWebApp(options: WebAppOptions, bindings: Bindings): WebApp {
           ref={ref}
           {...(source && { source: browserSource(source, marker) })}
           {...(newSource && { newSource: browserSource(newSource, marker) })}
+          {...(options.onPerformance && {
+            onLoadingStart(event: Event) {
+              if (event.nativeEvent.url && event.nativeEvent.url !== 'about:blank')
+                measurement.current?.navigationStarted(matches(event.nativeEvent.url));
+              hostProps.onLoadingStart?.(event);
+            },
+            onLoadingFinish(event: Event) {
+              measuredFinish(event);
+              hostProps.onLoadingFinish?.(event);
+            },
+            onLoadingError(event: Event) {
+              measurement.current?.complete('error', null, target.displayURL);
+              hostProps.onLoadingError?.(event);
+            },
+          })}
         />
       );
     }
 
-    const matches = (url?: string) => url === target.displayURL || url === target.url;
     const filter = (callback?: (event: Event) => void) => (event: Event) => {
       const url = event.nativeEvent.url;
       if (retired.current || !url || url === 'about:blank') return;
@@ -243,10 +280,12 @@ export function bindWebApp(options: WebAppOptions, bindings: Bindings): WebApp {
     const finish = (event: Event) => {
       const attempt = initial.current;
       if (!attempt || !matches(event.nativeEvent.url)) {
+        measuredFinish(event);
         hostProps.onLoadingFinish?.(event);
         return;
       }
       if (attempt.checking) return;
+      const end = measurement.current ? performance.now() : undefined;
       attempt.checking = true;
       event.persist?.();
       // WebKit can deliver didFinish before the entry's unhandledrejection task.
@@ -261,6 +300,7 @@ export function bindWebApp(options: WebAppOptions, bindings: Bindings): WebApp {
         if (failed) failedStartup(new Error('The inline entry script failed during startup'));
         else {
           initial.current = null;
+          measuredFinish(event, end);
           latest.current.onLoadingFinish?.(event);
         }
       });
@@ -271,6 +311,7 @@ export function bindWebApp(options: WebAppOptions, bindings: Bindings): WebApp {
         failedStartup(new Error('The WebView process stopped during startup'));
       } else {
         initial.current = null;
+        measurement.current?.complete('error', null, target.displayURL);
         callback?.(event);
       }
     };
@@ -279,6 +320,7 @@ export function bindWebApp(options: WebAppOptions, bindings: Bindings): WebApp {
         {...rest}
         ref={ref}
         onLoadingStart={filter((event) => {
+          measurement.current?.navigationStarted(matches(event.nativeEvent.url));
           if (initial.current?.checking || !matches(event.nativeEvent.url))
             initial.current = null;
           hostProps.onLoadingStart?.(event);
@@ -290,6 +332,7 @@ export function bindWebApp(options: WebAppOptions, bindings: Bindings): WebApp {
             failedStartup(new Error('The initial inline navigation failed'));
           else {
             initial.current = null;
+            measurement.current?.complete('error', null, target.displayURL);
             hostProps.onLoadingError?.(event);
           }
         })}

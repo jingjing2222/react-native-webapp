@@ -15,6 +15,8 @@ interface Slot {
   subscribers: number;
   entry?: Entry;
   pending?: Promise<Resolved>;
+  preloading?: boolean;
+  preloadedId?: string;
   refresh?: Promise<Resolved>;
 }
 
@@ -264,14 +266,24 @@ export function createLoader(options: LoaderOptions, runtime: Runtime, parse: UR
     slots.set(key, slot);
     // A shared promise settles before its last awaiting consumer resumes.
     slot.subscribers++;
+    const started = !slot.pending;
     if (!slot.pending) {
+      slot.preloading = mode === 'preload';
       slot.pending = resolve(target, slot).finally(() => {
         delete slot.pending;
       });
     }
+    const joined = !started && slot.preloading === true;
     try {
       const result = await slot.pending;
       active(target, slot);
+      const preloaded =
+        mode === 'mount' &&
+        result.kind !== 'passthrough' &&
+        (joined || (result.source === 'memory' && slot.preloadedId === result.document.id));
+      if (mode === 'mount') delete slot.preloadedId;
+      else if (started && result.kind !== 'passthrough')
+        slot.preloadedId = result.document.id;
       // An ordinary response can be handed off once. Concurrent subscribers
       // already waiting on this same transaction receive its result together.
       if (
@@ -282,7 +294,7 @@ export function createLoader(options: LoaderOptions, runtime: Runtime, parse: UR
         delete slot.entry;
       }
       emit({ type: 'resolved', url, result: { kind: result.kind, source: result.source } });
-      return result;
+      return { ...result, preloaded };
     } catch (error) {
       emit({ type: 'error', phase: 'load', error });
       throw error;

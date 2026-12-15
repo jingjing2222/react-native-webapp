@@ -2,8 +2,9 @@ import { createServer } from 'node:https';
 import { generateKeyPairSync } from 'node:crypto';
 import { readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
+import { fileURLToPath } from 'node:url';
 import { createWebAppRoute } from '../../dist/build/server.js';
-import { inlineHTML } from '../../dist/build/unplugin.mjs';
+import { inlineHTML, webApp } from '../../dist/build/unplugin.mjs';
 
 const [app, tls] = process.argv.slice(2);
 const benchmark = process.argv.includes('--benchmark');
@@ -59,6 +60,30 @@ const rejected = brokenRoute(
   '/rejected',
   'Promise.reject(new Error("Intentional rejection"))',
 );
+const assets = new Map();
+let split;
+if (!benchmark) {
+  const { build } = await import('vite');
+  const result = await build({
+    root: fileURLToPath(new URL('./split/', import.meta.url)),
+    base: '/shop/',
+    configFile: false,
+    logLevel: 'error',
+    build: { write: false, modulePreload: false },
+    plugins: [
+      webApp.vite({ inline: { dynamicImports: false }, budget: { brotli: 100_000 } }),
+    ],
+  });
+  for (const file of result.output) {
+    assets.set('/shop/' + file.fileName, file.type === 'chunk' ? file.code : file.source);
+  }
+  split = createWebAppRoute({
+    url: origin + '/shop/details/nested',
+    html: assets.get('/shop/index.html'),
+    inlineHtml: assets.get('/shop/index.inline.html'),
+    privateKey,
+  });
+}
 const payloads = benchmark
   ? (await import('./payloads.mjs')).makePayloads(origin, privateKey)
   : new Map();
@@ -98,6 +123,14 @@ const server = createServer(credentials, async (req, res) => {
   }
   if (req.url === '/favicon.ico') return res.writeHead(204).end();
   console.log(req.method, req.url, marker ?? '(ordinary navigation)');
+  if (assets.has(req.url)) {
+    res.writeHead(200, {
+      'Content-Type': req.url.endsWith('.js') ? 'text/javascript' : 'text/css',
+      'Cache-Control': 'no-store',
+    });
+    res.end(assets.get(req.url));
+    return;
+  }
   if (req.url === '/api/probe') {
     res.writeHead(200, { 'Content-Type': 'application/json', 'Cache-Control': 'no-store' });
     res.end(JSON.stringify({ path: req.url, marker: marker ?? null }));
@@ -114,8 +147,15 @@ const server = createServer(credentials, async (req, res) => {
     return;
   }
   const serve =
-    req.url === '/broken?item=42' ? broken : req.url === '/rejected' ? rejected : route;
+    req.url === '/broken?item=42'
+      ? broken
+      : req.url === '/rejected'
+        ? rejected
+        : req.url === '/shop/details/nested'
+          ? split
+          : route;
   const reply = serve(new Request(origin + req.url, { headers: req.headers }));
+  if (reply.status === 304) console.log('revalidated', req.url);
   res.writeHead(reply.status, Object.fromEntries(reply.headers));
   res.end(await reply.text());
 });

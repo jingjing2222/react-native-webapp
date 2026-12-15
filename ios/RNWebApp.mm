@@ -227,20 +227,37 @@ RCT_EXPORT_MODULE(RNWebApp)
   resolve(nil);
 }
 
-- (void)startupFailed:(double)tag url:(NSString *)url
-                resolve:(RCTPromiseResolveBlock)resolve reject:(RCTPromiseRejectBlock)reject
+- (void)probe:(double)tag url:(NSString *)url paint:(BOOL)paint resolve:(RCTPromiseResolveBlock)resolve
 {
+  NSNumber *unavailable = paint ? @(-2) : @NO;
+  NSString *script = paint
+    ? @"(()=>{const p=performance.getEntriesByName('first-contentful-paint','paint')[0];"
+      @"return p&&Number.isFinite(p.startTime)?p.startTime:-1})()"
+    : @"window.__RNWA_BOOT_ERROR__ === true";
   dispatch_async(dispatch_get_main_queue(), ^{
     WKWebView *view = FindWebView([self->_viewRegistry_DEPRECATED viewForReactTag:@(tag)]);
     if (![view.URL.absoluteString isEqualToString:url]) {
-      resolve(@NO);
+      resolve(unavailable);
       return;
     }
-    [view evaluateJavaScript:@"window.__RNWA_BOOT_ERROR__ === true"
-           completionHandler:^(id result, NSError *error) {
-      resolve(@(!error && [result isEqual:@YES] && [view.URL.absoluteString isEqualToString:url]));
+    [view evaluateJavaScript:script completionHandler:^(id result, NSError *error) {
+      if (error || ![view.URL.absoluteString isEqualToString:url] || ![result isKindOfClass:NSNumber.class])
+        resolve(unavailable);
+      else resolve(paint ? result : @([result isEqual:@YES]));
     }];
   });
+}
+
+- (void)startupFailed:(double)tag url:(NSString *)url
+              resolve:(RCTPromiseResolveBlock)resolve reject:(RCTPromiseRejectBlock)reject
+{
+  [self probe:tag url:url paint:NO resolve:resolve];
+}
+
+- (void)readFCP:(double)tag url:(NSString *)url
+        resolve:(RCTPromiseResolveBlock)resolve reject:(RCTPromiseRejectBlock)reject
+{
+  [self probe:tag url:url paint:YES resolve:resolve];
 }
 
 - (std::shared_ptr<facebook::react::TurboModule>)getTurboModule:

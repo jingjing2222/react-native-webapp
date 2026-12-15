@@ -6,17 +6,17 @@ Choose a route that renders a useful first screen with public HTML. The web app 
 
 ## Vite 8
 
-Install the [preview tarball](../README.md#install-the-preview) in the web project. Keep the server helper as a runtime dependency if your server imports it.
+Build the [preview tarballs](../README.md#install-the-preview). Install the plugin in the web project and the optional route helper in the Node server.
 
 ```sh
-npm install /path/to/react-native-webapp-0.1.0.tgz
-npm install -D unplugin parse5
+npm install -D /path/to/rn-webapp-unplugin-0.1.0.tgz
+npm install /path/to/rn-webapp-server-0.1.0.tgz
 ```
 
 ```js
 // vite.config.mjs
 import { defineConfig } from 'vite';
-import webApp from 'react-native-webapp/unplugin';
+import webApp from '@rn-webapp/unplugin';
 
 export default defineConfig({
   plugins: [
@@ -49,11 +49,43 @@ dist/
 
 Publish both HTML files and the ordinary assets together. The plugin leaves the ordinary output intact. Disabling code splitting applies to the entire bundler invocation. If the website needs independent chunks, run the single-entry build separately and pair its inline document with your existing website's HTML for the same route.
 
+## Defer features
+
+When users open a feature after the first screen, keep its `import()` in a separate chunk. Here the default Vite code splitting stays enabled. Remove any `codeSplitting: false` or `inlineDynamicImports: true` setting first.
+
+```js
+import webApp from '@rn-webapp/unplugin';
+
+export default {
+  base: '/shop/',
+  plugins: [
+    webApp.vite({
+      inline: { entry: true, css: true, dynamicImports: false },
+      budget: { brotli: 100_000 },
+      report: true,
+    }),
+  ],
+  build: { modulePreload: false },
+};
+```
+
+The entry and its CSS go in `index.inline.html`. A component loaded with `React.lazy(() => import('./Details'))` and its extracted CSS keep their emitted URLs. Vite can still preload associated assets when the import executes. Calling `import()` on startup starts the download immediately. Delay the call until the feature is needed.
+
+- Use one module entry without external static imports. Keep Vite's content-hashed names. The plugin checks the emitted dependency graph and literal import specifiers. Unresolved JS, computed imports in the entry, an existing import map and relative or cross-origin bases are rejected in this mode.
+- A module moved into HTML would normally resolve paths against the page URL. The plugin rewrites its literal dynamic imports, `import.meta.url` and the URL resolution used by Vite's CSS helper against the original entry path. A Vite base of `/shop/` therefore works at `/shop/details/nested`.
+- If a lazy module imports the entry back, the plugin gives both references the same module identity with an import map and a data URL. This keeps live exports and prevents duplicate React startup. This case needs WebView import-map support and a CSP compatible with the final import map, module and data URL. A browser that ignores the map can request the ordinary entry. With a restrictive script policy, keep the self-contained build or make the lazy module independent. Test on your oldest supported WebView.
+- A document signature covers the HTML. Remote JS and CSS depend on the asset host. Keep a self-contained build when all executed code must be covered by the document signature.
+- Upload hashed chunks before serving the matching HTML. Retain each release's assets for the longest document lifetime plus any active sessions. Handle later import failures with an error boundary and a retry or reload. The initial startup check ends after load.
+
+`webapp-report.json` lists the final HTML's UTF-8, gzip and Brotli sizes under `html`. The `files` array identifies inline, deferred and explicitly external entry assets. Each file is compressed independently. Inspect `modules` for large contributors by bundler-reported `renderedLength`. These figures help choose candidates for splitting. Adding compressed file sizes cannot predict the compressed HTML size. Keep the report in build artifacts if module names are private.
+
+The [device fixture](../test/device/split/main.js) uses a shared React entry and a lazy stylesheet. Run `npm run analyze:split` to reproduce the [catalog example](./budget.md#deferred-catalog).
+
 ### Choose an entry
 
 Keep the first route's JS, critical CSS and tiny icons in the document. Move large photos and fonts to versioned URLs. Call same-origin APIs for data that changes per person or request. Code needed only on another screen can live in that screen's entry. A single chunk containing every feature can defeat the purpose of a small initial document.
 
-For the sample screen, a 100,000-byte Brotli budget is a useful starting point. The plugin only enforces a compressed budget when `maxBrotliBytes` is set. Match the encoder quality to your server. The decoded size limit and the transfer budget are separate. [Measurements across sizes and cache states](./budget.md)
+For the sample screen, a 100,000-byte Brotli budget is a useful starting point. The plugin only enforces a compressed budget when `budget.brotli` or `maxBrotliBytes` is set. Match the encoder quality to your server. The decoded size limit and the transfer budget are separate. [Measurements across sizes and cache states](./budget.md)
 
 ### Nested paths and external resources
 
@@ -86,7 +118,7 @@ Create the route once at startup. Pass the Web Fetch API `Request` for the confi
 
 ```ts
 import { readFileSync } from 'node:fs';
-import { createWebAppRoute } from 'react-native-webapp/server';
+import { createWebAppRoute } from '@rn-webapp/server';
 
 const orders = createWebAppRoute({
   url: 'https://shop.example/orders',

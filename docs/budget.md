@@ -63,6 +63,18 @@ The Vite 8 demo includes React, React DOM, the calculator and the styling. The c
 
 The single document saves 177 compressed bytes in this build. The significant potential win is skipping discovery of the JS and CSS and moving the initial GET before the tap. The two web assets can download in parallel. A browser with an existing immutable asset cache may transfer less than a replaced inline document. Measure both paths.
 
+## Deferred catalog
+
+Run `npm run analyze:split` from a clean checkout after `npm ci`. The script builds a temporary copy of the demo with the default startup check and Vite module preloads disabled. It adds 2,731 synthetic records from `catalog(64)` behind a dynamic import and compares two outputs. The signed demo stays untouched. The test fixes the entry filename because Vite includes the temporary directory in its hash. The deferred file keeps its content hash.
+
+| Build                            | Decoded HTML | Brotli HTML | On-demand JS, Brotli |
+| -------------------------------- | -----------: | ----------: | -------------------: |
+| Entry without the catalog        |    224,086 B |    60,193 B |                  0 B |
+| Catalog bundled into the entry   |    341,156 B |   121,401 B |                  0 B |
+| Catalog behind a deferred import |    226,196 B |    60,913 B |             59,957 B |
+
+The split version met the 100,000-byte initial budget. It saved 60,488 compressed bytes on the first request. A user opening the catalog still pays for the second request unless a cache satisfies it. This measurement uses Brotli quality 11 and the locked dependencies. It measures build output only. Use [device measurements](./api.md#performance) to check first paint on your target screens.
+
 ## Transfer model
 
 Extra transfer time in milliseconds is `8 × extra compressed bytes / (1,000 × Mbps)`. For one avoided serial round trip, the break-even extra payload in decimal KB is `Mbps × RTT in ms / 8`. At 1.6 Mbps and 150 ms the break-even point is 30 KB. At 10 Mbps and 80 ms it is 100 KB. At 50 Mbps and 30 ms it is 187.5 KB. If the resource is unused before first paint, adding it saves zero critical round trips.

@@ -2,13 +2,13 @@
 
 [Guides](./README.md) · [Web build](./build.md) · [Loading and recovery](./loading.md) · [한국어](./ko.md)
 
-| Import                         | Runtime              | Exports                                                |
-| ------------------------------ | -------------------- | ------------------------------------------------------ |
-| `react-native-webapp`          | React Native         | `createWebApp`, `createMMKVStorage` and client types   |
-| `react-native-webapp/unplugin` | Build, ESM           | `webApp` (also default), `inlineHTML`, `InlineOptions` |
-| `react-native-webapp/server`   | Node with Fetch APIs | `createWebAppRoute`, `RouteOptions`                    |
+| Import                | Runtime              | Exports                                                |
+| --------------------- | -------------------- | ------------------------------------------------------ |
+| `react-native-webapp` | React Native         | `createWebApp`, `createMMKVStorage` and client types   |
+| `@rn-webapp/unplugin` | Build, ESM           | `webApp` (also default), `inlineHTML`, `InlineOptions` |
+| `@rn-webapp/server`   | Node with Fetch APIs | `createWebAppRoute`, `RouteOptions`                    |
 
-Keep the Node and build imports out of Metro. Install `unplugin` and `parse5` only in the build project.
+Keep the Node and build imports out of Metro. The standalone web packages include their runtime dependencies and have no React Native peers. The original `react-native-webapp/server` and `react-native-webapp/unplugin` exports still work. For the latter, install `unplugin` and `parse5` in the build project, plus `acorn@^8.15.0` for lazy splitting. Rebuild the mobile app with the matching native module whenever you upgrade this preview.
 
 ## createWebApp(options)
 
@@ -48,6 +48,7 @@ Only `origins` is required. Durations are nonnegative safe integers in milliseco
 | `maxBytes: number`           | `4_194_304`                | Decoded document limit in bytes, 1–16,777,216. Match it to your build.                                                             |
 | `timeoutMs: number`          | `10_000`                   | Request deadline, 1–120,000. Also limits a custom transport.                                                                       |
 | `nativeConfig: NativeConfig` | WebView host               | Existing component, native props and view manager to compose. A custom component must forward its ref to the actual WebView host.  |
+| `onPerformance(sample)`      | Unset                      | Observe [mount timing and paint](#performance) for a managed screen.                                                               |
 | `onEvent(event)`             | Unset                      | Observe [load and cache events](#events). Throwing in the observer does not change the result.                                     |
 
 ### app.nativeConfig
@@ -103,6 +104,32 @@ const preview = app.extend({
 
 Use WebView's `onLoad` and `onError` for navigation. A successfully recovered initial failure is observable through `onEvent`. See [failure handling](./loading.md#startup-recovery).
 
+### Performance
+
+Pass `onPerformance(sample: WebAppPerformance)` to `createWebApp` or `extend`. The SDK observes the initial managed mount. It emits at most one sample, including any retry. It skips plain WebViews outside the configured policy and preload-only work. The SDK drops pending samples when the view unmounts or moves to another page. Your observer runs independently of `onLoad`.
+
+```ts
+const app = createWebApp({
+  origins: ['https://shop.example'],
+  onPerformance({ source, preloaded, resolveMs, navigationMs, fcpMs, fallback }) {
+    console.log({ source, preloaded, resolveMs, navigationMs, fcpMs, fallback });
+  },
+});
+```
+
+| Field               | Meaning                                                                                                                                 |
+| ------------------- | --------------------------------------------------------------------------------------------------------------------------------------- |
+| `url`               | Canonical request URL without the fragment. Redact queries before sending telemetry.                                                    |
+| `kind` and `source` | Initial [resolution](#apppreloadurl-headers), even after recovery. If resolution fails, the defaults are `passthrough` and `webview`.   |
+| `preloaded`         | This mount joined a preload in flight or consumed the next ready document from this client's preload. Later memory hits are separate.   |
+| `fallback`          | The SDK retried after a transport, display or startup failure. A normal browser handoff has `fallback: false`.                          |
+| `outcome`           | `loaded` or `error` for the final attempt.                                                                                              |
+| `resolveMs`         | React Native monotonic time from the layout effect to the initial document decision. A completed preload happened before this interval. |
+| `navigationMs`      | Time from resolution to the final native finish or error event. Includes an unsuccessful initial navigation when recovery occurs.       |
+| `fcpMs`             | The final document's WebView paint entry in milliseconds from its own navigation start, or `null` when unavailable.                     |
+
+Keep the clocks separate. `resolveMs + navigationMs` measures mount to the final load event. FCP can occur before or after that event. Adding `fcpMs` to the sum double-counts part of the navigation. Only an opted-in observer triggers the fixed native paint query. A missing entry gets one retry after 120 ms and the read times out after 750 ms. Measurement errors do not trigger navigation.
+
 ### Custom transport
 
 ```ts
@@ -156,7 +183,7 @@ const indexed = app.extend({ storage: createMMKVStorage(mmkv) });
 
 ## Build plugin
 
-Import `webApp` from `react-native-webapp/unplugin`. Use `webApp.vite(options?)`, `webApp.rollup(options?)` or `webApp.rolldown(options?)`. The bundler must already emit an HTML asset and self-contained entry chunks. [Build examples and troubleshooting](./build.md)
+Import `webApp` from `@rn-webapp/unplugin`. Use `webApp.vite(options?)`, `webApp.rollup(options?)` or `webApp.rolldown(options?)`. The bundler must emit an HTML asset. By default each entry chunk must be self-contained. [Build examples and troubleshooting](./build.md)
 
 ### InlineOptions
 
@@ -164,7 +191,13 @@ Import `webApp` from `react-native-webapp/unplugin`. Use `webApp.vite(options?)`
 | ----------------------------- | --------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------ |
 | `entry`                       | `'index.html'`        | HTML path in the output bundle.                                                                                                                  |
 | `fileName`                    | `'index.inline.html'` | Additional output path. Existing output names are rejected.                                                                                      |
-| `base`                        | `'/'`                 | Public base for asset resolution. End the path with `/`.                                                                                         |
+| `base`                        | Vite base or `'/'`    | Public base for asset resolution. End the path with `/`.                                                                                         |
+| `inline.entry`                | `true`                | Embed emitted JS. Set false to keep the entry script at its public URL.                                                                          |
+| `inline.css`                  | `true`                | Embed linked styles. Set false to keep emitted CSS at its public URL.                                                                            |
+| `inline.dynamicImports`       | `true`                | Require dynamic dependencies to be bundled into the entry. Set false to allow [deferred chunks](./build.md#defer-features).                      |
+| `budget.raw`, `budget.brotli` | See below             | Decoded and Brotli byte limits. Each value overrides the matching legacy limit.                                                                  |
+| `report`                      | `false`               | Emit `webapp-report.json` in the bundler output.                                                                                                 |
+| `onReport(report)`            | Unset                 | Receive a `BuildReport` in memory. Includes `html` sizes and `files` with delivery mode, sizes and module contributions.                         |
 | `maxBytes`                    | `4_194_304`           | Hard limit on the decoded HTML's UTF-8 byte count.                                                                                               |
 | `maxBrotliBytes`              | Unset                 | Fail the build if the compressed document exceeds this budget.                                                                                   |
 | `brotliQuality`               | `11`                  | Integer from 0 to 11 for size reporting and the budget. Match the deployed encoder.                                                              |
@@ -176,7 +209,7 @@ Import `webApp` from `react-native-webapp/unplugin`. Use `webApp.vite(options?)`
 
 ## createWebAppRoute(options)
 
-Import from `react-native-webapp/server`. Returns `(request: Request) => Response`. Create one handler per canonical public URL at startup.
+Import from `@rn-webapp/server`. Returns `(request: Request) => Response`. Create one handler per canonical public URL at startup.
 
 | `RouteOptions` field              | Default                    | Meaning                                                                                     |
 | --------------------------------- | -------------------------- | ------------------------------------------------------------------------------------------- |

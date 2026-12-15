@@ -30,7 +30,12 @@ try {
       build: {
         write: false,
         modulePreload: false,
-        rolldownOptions: { output: { codeSplitting: split } },
+        // Vite includes the temporary directory in the entry hash. Hold the
+        // entry URL constant here so only the delivery strategy changes.
+        // The deferred module keeps its real content hash.
+        rolldownOptions: {
+          output: { codeSplitting: split, entryFileNames: 'assets/index-fixture1.js' },
+        },
       },
     });
     const deferred = report.files.filter((file) => file.delivery === 'deferred');

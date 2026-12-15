@@ -14,6 +14,8 @@
 | Task                                                         | Guide                                                                                                                                |
 | ------------------------------------------------------------ | ------------------------------------------------------------------------------------------------------------------------------------ |
 | Configure a client or replace a native host                  | [Client options and methods](./api.md#createwebappoptions)                                                                           |
+| Defer a React feature                                        | [Split builds and deployment](./build.md#defer-features)                                                                             |
+| Record first paint, file hits and recovery                   | [Performance callback](./api.md#performance)                                                                                         |
 | Choose how much to inline                                    | [Byte budget and timing data](./budget.md)                                                                                           |
 | Check URL, origin, cookies and CORS                          | [Page requests](./loading.md#page-requests)                                                                                          |
 | Set up a custom request or KV store                          | [Transport and storage](./api.md#custom-transport)                                                                                   |

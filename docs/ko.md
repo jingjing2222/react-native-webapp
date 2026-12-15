@@ -25,10 +25,10 @@ export function Orders() {
 
 ## 웹 빌드
 
-Vite 8 프로젝트에서 패키지와 `unplugin`, `parse5`를 설치합니다. 첫 화면에 필요한 코드가 한 파일에 들어오도록 엔트리를 정합니다.
+저장소에서 `npm ci`, `npm pack`, `npm pack --workspaces`를 차례로 실행합니다. 앱에는 `react-native-webapp`, 웹 프로젝트에는 `@rn-webapp/unplugin`, Node 서버에는 `@rn-webapp/server`의 압축 파일을 설치합니다. 웹과 서버 패키지에는 React Native 의존성이 없습니다. 첫 화면에 필요한 코드가 한 파일에 들어오도록 엔트리를 정합니다.
 
 ```js
-import webApp from 'react-native-webapp/unplugin';
+import webApp from '@rn-webapp/unplugin';
 
 export default {
   plugins: [webApp.vite({ maxBrotliBytes: 100_000, brotliQuality: 6 })],
@@ -40,6 +40,22 @@ export default {
 ```
 
 일반 웹용 `index.html`과 기존 정적 파일은 그대로 두고 `index.inline.html`을 하나 더 만듭니다. 이 옵션은 해당 빌드 전체에 적용됩니다. 웹에서 코드 분할이 필요하면 첫 화면 전용 빌드를 따로 실행하세요. [서버 예제](./build.md#serve-the-two-representations)처럼 한 주소에서 두 HTML 중 하나를 반환하면 됩니다.
+
+### 뒤에 쓸 기능만 분리하기
+
+코드 분할을 켜고 아래 플러그인을 사용하면 첫 화면의 JS와 CSS는 HTML에 넣고 `React.lazy`나 `import()`로 여는 기능은 서버에 남깁니다. 위 예시의 `codeSplitting: false` 설정을 제거하세요.
+
+```js
+webApp.vite({
+  inline: { entry: true, css: true, dynamicImports: false },
+  budget: { brotli: 100_000 },
+  report: true,
+});
+```
+
+`webapp-report.json`에서 초기 문서의 실제 크기와 나중에 받을 파일을 확인할 수 있습니다. `npm run analyze:split`으로 예제에 상품 2,731개를 넣어 빌드했을 때 초기 HTML은 Brotli 기준 121,401바이트에서 60,913바이트로 줄었습니다. 상품 목록을 열면 59,957바이트짜리 JS를 추가로 받습니다. 이 수치는 압축한 파일 크기입니다.
+
+지연 청크가 엔트리의 React 모듈을 참조하면 import map과 데이터 URL을 사용합니다. 대상 WebView의 지원 여부와 CSP를 확인하세요. 문서 서명은 외부 JS와 CSS에 적용되지 않습니다. 이전 HTML을 캐시한 앱과 이미 열린 화면이 계속 참조할 수 있도록 해시가 붙은 정적 파일을 유지하세요. [배포 조건과 예제](./build.md#defer-features)
 
 ## 요청과 응답
 
@@ -74,9 +90,11 @@ Android 에뮬레이터와 iOS 시뮬레이터에서 메모리와 파일로 각�
 
 같은 클라이언트는 네이티브 메모리의 문서 ID를 재사용합니다. 메모리에서 사라졌거나 앱이 다시 시작되면 Android의 `cacheDir`, iOS의 `Library/Caches` 아래에서 검증된 파일을 복원합니다. 파일이 없거나 손상되면 서버에 다시 요청합니다. OS가 이 디렉터리를 비울 수 있으므로 오프라인 실행을 보장하지 않습니다.
 
-본문과 메타데이터는 `react-native-webapp/v2/<키의 SHA-256>.rnwa` 파일 하나로 저장합니다. 쓰기가 끝난 뒤 교체하며 기본 한도는 64MiB와 128개입니다. 메모리 한도는 별도로 32MiB입니다. `await app.flush()`는 현재 클라이언트의 쓰기 완료를 기다리고, `await app.invalidate(uri)`는 해당 항목과 파일을 제거합니다.
+최초 응답의 본문과 메타데이터는 `react-native-webapp/v2/<키의 SHA-256>.rnwa`에 저장합니다. `304` 응답은 검증 후 갱신한 헤더와 저장 시각만 `.rnwa.meta`에 기록합니다. 쓰기가 끝난 뒤 교체하며 기본 한도는 64MiB와 128개입니다. 메모리 한도는 별도로 32MiB입니다. `await app.flush()`는 현재 클라이언트의 쓰기 완료를 기다리고, `await app.invalidate(uri)`는 해당 항목과 파일을 제거합니다.
 
 RN JS는 URL, 갱신 시점과 요청 중복을 관리합니다. 네이티브는 실제 HTML을 다운로드·검증·저장·복원하고 원래 HTTPS URL로 WebView에 전달합니다. 직접 JS `request` 함수를 넘긴 경우에만 본문이 그 함수를 거칩니다.
+
+백그라운드 갱신 중 `429`나 `5xx`를 받으면 기존 만료 시각까지 이전 문서를 사용합니다. 만료 후에도 요청이 실패하면 원래 URL로 한 번 이동합니다. `requireInline: true`이면 오류를 전달합니다. 다른 클라이언트가 이미 새 버전을 저장했다면 이전 화면의 실행 실패가 그 파일을 지우지 않습니다.
 
 ### 선택 사항인 KV 인덱스
 
@@ -95,6 +113,21 @@ RN JS는 URL, 갱신 시점과 요청 중복을 관리합니다. 네이티브는
 서버가 Brotli 품질 6으로 압축한다면 `webApp.vite({ maxBrotliBytes: 100_000, brotliQuality: 6 })`으로 같은 조건에서 검사하세요. `allowRemoteAsset`은 별도로 요청할 이미지와 CSS 리소스를 허용하고 선택한 이미지·폰트의 preload 링크를 유지합니다.
 
 [첫 표시와 이미지 완료 시간, 캐시 적중률별 손익](./results.ko.md) · [빌드 크기와 전송 비용 계산식](./budget.md)
+
+## 첫 화면 성능 확인하기
+
+```ts
+const app = createWebApp({
+  origins: ['https://shop.example'],
+  onPerformance({ source, preloaded, fallback, resolveMs, navigationMs, fcpMs }) {
+    console.log({ source, preloaded, fallback, resolveMs, navigationMs, fcpMs });
+  },
+});
+```
+
+`resolveMs`는 앱에서 화면을 열기 시작한 뒤 문서를 고르는 데 걸린 시간입니다. `navigationMs`는 그 뒤 최종 로드 이벤트까지의 시간으로, 실패한 페이지를 다시 여는 시간도 포함합니다. `fcpMs`는 마지막 WebView 탐색이 시작된 시점부터 첫 콘텐츠가 표시되기까지의 시간입니다. 두 구간과 겹칠 수 있어 세 값을 모두 더하면 안 됩니다. 페인트 기록이 없으면 `null`을 전달합니다.
+
+`preloaded`는 진행 중인 프리로드에 합류하거나 미리 준비한 문서를 처음 사용했을 때 참입니다. `fallback`은 실패 후 일반 WebView로 다시 연 경우입니다. 측정 콜백을 등록한 화면에서만 페인트 기록을 조회합니다. [세부 규칙](./api.md#performance)
 
 ## 운영할 때
 

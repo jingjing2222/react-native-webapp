@@ -1,0 +1,33 @@
+{
+  "name": "@rn-webapp/server",
+  "version": "0.1.0",
+  "description": "Serve regular and inline web app documents from one URL with HTTP validators and optional signatures.",
+  "license": "MIT",
+  "author": "jingjing2222",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/jingjing2222/react-native-webapp.git",
+    "directory": "packages/server"
+  },
+  "bugs": "https://github.com/jingjing2222/react-native-webapp/issues",
+  "type": "commonjs",
+  "main": "./dist/build/server.js",
+  "types": "./dist/build/server.d.ts",
+  "exports": {
+    ".": {
+      "types": "./dist/build/server.d.ts",
+      "default": "./dist/build/server.js"
+    },
+    "./package.json": "./package.json"
+  },
+  "files": [
+    "dist"
+  ],
+  "scripts": {
+    "build": "tsc -p tsconfig.json",
+    "prepack": "npm run build"
+  },
+  "engines": {
+    "node": ">=18"
+  }
+}

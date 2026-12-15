@@ -48,7 +48,7 @@
     "docs/*.md"
   ],
   "scripts": {
-    "build": "tsc -p tsconfig.build.json",
+    "build": "tsc -p tsconfig.build.json && npm run build --workspaces",
     "typecheck": "tsc --noEmit",
     "test": "tsx --test test/*.test.ts test/field/*.test.mjs",
     "test:mutation": "node test/mutation/run.mjs",
@@ -64,9 +64,11 @@
     "check:premount": "node test/field/premount.mjs android && node test/field/premount.mjs ios",
     "check:field": "node test/field/analyze.mjs --check && node test/field/analyze.mjs --check --paced && node test/field/analyze.mjs --check --ios && node test/field/analyze.mjs --check --ios --paced && node test/field/restore.mjs --check && node test/field/pacing.mjs && node test/field/pacing.mjs --ios",
     "verify:field": "tsx test/field/verify.ts",
-    "test:files": "sh test/files/run.sh"
+    "test:files": "sh test/files/run.sh",
+    "analyze:split": "npm run build && node scripts/analyze-split.mjs"
   },
   "peerDependencies": {
+    "acorn": "^8.15.0",
     "parse5": "^7.3.0 || ^8.0.0",
     "react": ">=19",
     "react-native": ">=0.81",
@@ -74,10 +76,13 @@
     "unplugin": ">=2 <4"
   },
   "peerDependenciesMeta": {
-    "unplugin": {
+    "acorn": {
       "optional": true
     },
     "parse5": {
+      "optional": true
+    },
+    "unplugin": {
       "optional": true
     }
   },
@@ -86,6 +91,7 @@
     "@types/react": "^19.3.4",
     "@types/react-dom": "^19.3.0",
     "@types/react-test-renderer": "^19.1.0",
+    "acorn": "^8.19.2",
     "parse5": "^7.3.0",
     "prettier": "^3.10.3",
     "react": "19.3.1",
@@ -108,5 +114,8 @@
   },
   "dependencies": {
     "react-native-url-polyfill": "^4.0.0"
-  }
+  },
+  "workspaces": [
+    "packages/*"
+  ]
 }

@@ -14,11 +14,16 @@ export const cases = [
   [
     build,
     'Vite drops the startup guard',
-    'source: inlineHTML(bundle, options)',
-    'source: inlineHTML(bundle, { ...options, detectStartupErrors: false })',
+    'const source = inlineHTML(bundle, {\n        ...options,',
+    'const source = inlineHTML(bundle, { ...options, detectStartupErrors: false,',
   ],
-  [build, 'Accept a static chunk dependency', 'chunk.imports.length || ', ''],
-  [build, 'Accept a lazy chunk dependency', ' || chunk.dynamicImports.length', ''],
+  [build, 'Accept a static chunk dependency', 'chunk.imports.length ||', ''],
+  [
+    build,
+    'Accept a lazy chunk dependency',
+    '(!split && chunk.dynamicImports.length)',
+    'false',
+  ],
   [
     build,
     'Run a deferred classic script early',
@@ -41,8 +46,8 @@ export const cases = [
   [
     build,
     'Accept a compressed document one byte over budget',
-    'brotliBytes > options.maxBrotliBytes',
-    'brotliBytes > options.maxBrotliBytes + 1',
+    'brotliBytes > maxBrotliBytes',
+    'brotliBytes > maxBrotliBytes + 1',
   ],
   [
     build,
@@ -171,6 +176,31 @@ export const cases = [
     "    'content-language', 'content-encoding',",
   ],
   [storage, 'Accept a record for the wrong key', 'value?.key !== key ||', ''],
+  [
+    build,
+    'Ignore the new Brotli limit',
+    'options.budget?.brotli ?? options.maxBrotliBytes',
+    'options.maxBrotliBytes',
+  ],
+  [build, 'Inline CSS even when disabled', 'options.inline?.css === false', 'false'],
+  [
+    'src/build/chunks.mts',
+    'Resolve a lazy import against the route instead of the entry',
+    'new URL(specifier, new URL(entry, base))',
+    'new URL(specifier, base)',
+  ],
+  [
+    'src/build/chunks.mts',
+    'Load the entry twice from a shared React.lazy chunk',
+    'linked = true;',
+    'linked = false;',
+  ],
+  [
+    'src/build/chunks.mts',
+    'Forget deferred CSS in the report',
+    "mark(css, 'deferred');",
+    'void css;',
+  ],
   [
     storage,
     'Ignore a mismatched digest index',

@@ -24,6 +24,8 @@ for (const required of [
   'dist/index.js',
   'dist/index.d.ts',
   'dist/build/server.js',
+  'dist/build/chunks.mjs',
+  'dist/build/chunks.d.mts',
   'dist/build/unplugin.mjs',
   'dist/build/unplugin.d.mts',
   'dist/build/server.d.ts',
@@ -46,3 +48,46 @@ for (const file of files) {
   assert(!/^(?:demo|test|ops|example|docs\/measurements)\//.test(file), file);
 }
 console.log(`${info.name}@${info.version}: ${files.length} files, ${info.size} bytes packed`);
+
+const standalone = JSON.parse(
+  execFileSync('npm', ['pack', '--workspaces', '--dry-run', '--json', '--ignore-scripts'], {
+    encoding: 'utf8',
+  }),
+);
+assert.deepEqual(standalone.map((item) => item.name).sort(), [
+  '@rn-webapp/server',
+  '@rn-webapp/unplugin',
+]);
+for (const pkg of standalone) {
+  const paths = pkg.files.map((file) => file.path);
+  const plugin = pkg.name === '@rn-webapp/unplugin';
+  const expected = plugin
+    ? ['build/unplugin.mjs', 'build/unplugin.d.mts', 'build/chunks.mjs', 'build/chunks.d.mts']
+    : [
+        'build/server.js',
+        'build/server.d.ts',
+        'core/protocol.js',
+        'core/protocol.d.ts',
+        'core/types.js',
+        'core/types.d.ts',
+      ];
+  assert.deepEqual(
+    paths.sort(),
+    [
+      'LICENSE',
+      'package.json',
+      'README.md',
+      ...expected.map((file) => 'dist/' + file),
+    ].sort(),
+  );
+  const { default: manifest } = await import(
+    '../packages/' + pkg.name.split('/')[1] + '/package.json',
+    { with: { type: 'json' } }
+  );
+  assert.deepEqual(
+    Object.keys(manifest.dependencies ?? {}).sort(),
+    plugin ? ['acorn', 'parse5', 'unplugin'] : [],
+  );
+  assert(!manifest.peerDependencies);
+  console.log(`${pkg.name}@${pkg.version}: ${paths.length} files, ${pkg.size} bytes packed`);
+}

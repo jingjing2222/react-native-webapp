@@ -14,6 +14,8 @@ export interface InlineOptions {
   maxBytes?: number;
   /** Optional build gate in compressed bytes. */
   maxBrotliBytes?: number;
+  /** Mark uncaught errors during initial execution for the native host. Default true. */
+  detectStartupErrors?: boolean;
   /** Set the Brotli quality used by the byte budget and onSize to match your server (0–11). */
   brotliQuality?: number;
   onSize?: (size: { rawBytes: number; gzipBytes: number; brotliBytes: number }) => void;
@@ -32,6 +34,13 @@ type Output =
 type Bundle = Record<string, Output>;
 type Edit = { start: number; end: number; text: string };
 
+// The host checks this bit once after the first navigation. The document cannot
+// pick the retry URL and never needs ReactNativeWebView.postMessage.
+const startupCheck = `<script>(()=>{const fail=()=>{window.__RNWA_BOOT_ERROR__=true};
+addEventListener("error",fail);addEventListener("unhandledrejection",fail);
+addEventListener("load",()=>setTimeout(()=>{removeEventListener("error",fail);
+removeEventListener("unhandledrejection",fail)},0),{once:true})})()</script>`;
+
 function assetText(output?: Output) {
   if (!output || output.type !== 'asset') throw new Error('Expected a bundled text asset');
   return typeof output.source === 'string'
@@ -46,6 +55,7 @@ export function inlineHTML(bundle: Bundle, options: InlineOptions = {}) {
   const base = new URL(options.base ?? '/', 'https://build.invalid/');
   if (!base.pathname.endsWith('/')) throw new Error('base must end in /');
   const edits: Edit[] = [];
+  let addCheck = options.detectStartupErrors ?? true;
   const resolve = (path: string) => {
     const url = new URL(path, new URL(entry, base));
     if (url.origin !== base.origin || !url.pathname.startsWith(base.pathname)) {
@@ -71,6 +81,10 @@ export function inlineHTML(bundle: Bundle, options: InlineOptions = {}) {
       const attr = (name: string) => node.attrs.find((a) => a.name === name)?.value;
       const loc = node.sourceCodeLocation;
       const tag = node.tagName;
+      if (tag === 'script' && loc && addCheck) {
+        edits.push({ start: loc.startOffset, end: loc.startOffset, text: startupCheck });
+        addCheck = false;
+      }
       const src = attr('src');
       const rel = attr('rel')?.toLowerCase();
       const replace = (text: string) => {

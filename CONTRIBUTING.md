@@ -1,6 +1,22 @@
 # Developing react-native-webapp
 
-Use Node 24 and npm. Run `npm ci`, `npm run check`, `npm run build:demo`, `npm run check:pack` and `npm run analyze`. The check command covers formatting, strict TypeScript, JS behavior, the React adapter, signing and a Vite production build. Run `npm run test:files` with JDK 17. On macOS with the Apple toolchain installed the same command also tests the Apple implementation and checks cross-platform file compatibility. See [the comparison procedure](./test/field/README.md) to reproduce the deployed experiment. The [device checks](./test/device/README.md) exercise the compiled iOS and Android modules.
+Use Node 24, npm and a JDK. Check a normal change with these commands.
+
+```sh
+npm ci
+npm run check
+npm run test:files
+npm run build:demo
+npm run check:pack
+```
+
+The checks cover formatting, TypeScript, package behavior, signing, a Vite production build and tarball contents. The native tests exercise cache files and accepted HTML encodings. With Xcode on macOS they also check compatibility between Android and Apple records.
+
+## Focused checks
+
+- Run `npm run test:mutation` to [replay the LLM-generated faults](./test/mutation/README.md) against the test suite. This runs on demand.
+- Use the [device checks](./test/device/README.md) for the compiled modules and WebView callbacks.
+- To reproduce the [delivery experiments](./test/field/README.md), run `npm run release:field` after building the demo. Use `npm run check:field` to validate the recorded data and `npm run check:premount` for the separate [WebView mounting experiment](./docs/premount.md).
 
 ## Demo deployment
 

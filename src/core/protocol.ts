@@ -128,13 +128,17 @@ export function configure(options: LoaderOptions, parse: URLParser) {
 export type Config = ReturnType<typeof configure>;
 
 export function isHTML(headers: Headers) {
-  const contentType = headers['content-type'] ?? '';
-  return (
-    /^text\/html(?:\s*;|$)/i.test(contentType) &&
-    (!/charset\s*=/i.test(contentType) ||
-      /charset\s*=\s*"?utf-8"?(?:\s*;|$)/i.test(contentType)) &&
-    !headers['content-disposition']?.toLowerCase().includes('attachment')
-  );
+  const [type, ...parameters] = (headers['content-type'] ?? '').toLowerCase().split(';');
+  if (
+    type?.trim() !== 'text/html' ||
+    headers['content-disposition']?.toLowerCase().includes('attachment')
+  )
+    return false;
+  return parameters.every((parameter) => {
+    const [name, value, ...rest] = parameter.split('=');
+    if (name?.trim() !== 'charset') return true;
+    return !rest.length && (value?.trim() === 'utf-8' || value?.trim() === '"utf-8"');
+  });
 }
 
 /** Cache only representations whose varying request fields are captured in our key. */

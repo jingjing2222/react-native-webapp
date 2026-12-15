@@ -12,12 +12,17 @@ import type {
 } from './types';
 
 interface Slot {
+  subscribers: number;
   entry?: Entry;
   pending?: Promise<Resolved>;
   refresh?: Promise<Resolved>;
 }
 
 const passthrough = { kind: 'passthrough', source: 'webview' } as const;
+
+// A transport failure can be retried by the browser. A policy rejection or an
+// explicit invalidation must never be converted into a second navigation.
+export class RequestError extends Error {}
 
 export function createLoader(options: LoaderOptions, runtime: Runtime, parse: URLParser) {
   const config = configure(options, parse);
@@ -37,7 +42,7 @@ export function createLoader(options: LoaderOptions, runtime: Runtime, parse: UR
   function trim() {
     for (const [key, slot] of slots) {
       if (slots.size <= config.maxEntries) break;
-      if (!slot.pending && !slot.refresh) slots.delete(key);
+      if (!slot.subscribers && !slot.refresh) slots.delete(key);
     }
   }
 
@@ -100,11 +105,12 @@ export function createLoader(options: LoaderOptions, runtime: Runtime, parse: UR
         ),
         timeout,
       ]).finally(() => clearTimeout(timer));
+      const fields = normalize(response.headers);
       const document =
-        response.status === 200 && response.html
+        response.status === 200 && response.html && isHTML(fields)
           ? await runtime.importHTML(url, response.html, maxBytes)
           : null;
-      return { status: response.status, headers: normalize(response.headers), document };
+      return { status: response.status, headers: fields, document };
     }
     const response = await runtime.download(
       url,
@@ -120,14 +126,25 @@ export function createLoader(options: LoaderOptions, runtime: Runtime, parse: UR
     slot: Slot,
     previous?: Entry,
   ): Promise<Resolved> {
-    let reply = await request(target, previous);
+    async function download(entry?: Entry) {
+      try {
+        return await request(target, entry);
+      } catch (error) {
+        active(target, slot);
+        throw new RequestError(
+          error instanceof Error ? error.message : 'Document request failed',
+          { cause: error },
+        );
+      }
+    }
+    let reply = await download(previous);
     active(target, slot);
     // A native memory warning may have evicted the only copy during the GET.
     if (
       reply.status === 304 &&
       (!previous?.headers.etag || !runtime.contains(previous.document.id))
     ) {
-      reply = await request(target);
+      reply = await download();
       active(target, slot);
       if (reply.status === 304) throw new Error('304 without a cached response');
     }
@@ -154,6 +171,12 @@ export function createLoader(options: LoaderOptions, runtime: Runtime, parse: UR
       ) {
         if (config.requireInline || (status === 200 && marker !== undefined)) {
           throw new Error('Expected a public inline HTML response');
+        }
+        // A redirect or other browser-only response supersedes the old route.
+        // Leave an already rendered page alone but retire both reusable copies.
+        if (previous) {
+          delete slot.entry;
+          void cache.remove(key);
         }
         return passthrough;
       }
@@ -228,9 +251,11 @@ export function createLoader(options: LoaderOptions, runtime: Runtime, parse: UR
 
   async function acquire(target: Target, mode: 'preload' | 'mount') {
     const { key, url } = target;
-    const slot: Slot = slots.get(key) ?? {};
+    const slot: Slot = slots.get(key) ?? { subscribers: 0 };
     slots.delete(key);
     slots.set(key, slot);
+    // A shared promise settles before its last awaiting consumer resumes.
+    slot.subscribers++;
     if (!slot.pending) {
       slot.pending = resolve(target, slot).finally(() => {
         delete slot.pending;
@@ -254,6 +279,7 @@ export function createLoader(options: LoaderOptions, runtime: Runtime, parse: UR
       emit({ type: 'error', phase: 'load', error });
       throw error;
     } finally {
+      slot.subscribers--;
       trim();
     }
   }
@@ -265,15 +291,28 @@ export function createLoader(options: LoaderOptions, runtime: Runtime, parse: UR
     return { kind, source };
   }
 
-  async function invalidate(url: string, headers?: Headers) {
-    const target = config.target(url, headers);
-    if (!target) return;
+  async function discard(target: Target, id?: string) {
+    // Do not delete a newer release that completed a refresh during startup.
+    if (id !== undefined && slots.get(target.key)?.entry?.document.id !== id) return;
     slots.delete(target.key);
     await cache.remove(target.key);
     emit({ type: 'invalidated', url: target.url });
   }
 
-  return { target: config.target, acquire, preload, invalidate, flush: cache.flush, emit };
+  async function invalidate(url: string, headers?: Headers) {
+    const target = config.target(url, headers);
+    if (target) await discard(target);
+  }
+
+  return {
+    target: config.target,
+    acquire,
+    preload,
+    invalidate,
+    discard,
+    flush: cache.flush,
+    emit,
+  };
 }
 
 export type Loader = ReturnType<typeof createLoader>;

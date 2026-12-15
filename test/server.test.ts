@@ -51,6 +51,40 @@ test('the same URL selects two independent representations and valid 304s', asyn
   assert.equal(route(new Request(url + '&unexpected=1')).status, 404);
 });
 
+test('conditional requests never reuse an inline validator for the browser fallback', async () => {
+  const inline = route(new Request(url, { headers: requestHeaders }));
+  const browser = route(
+    new Request(url, { headers: { 'If-None-Match': inline.headers.get('etag')! } }),
+  );
+  assert.equal(browser.status, 200);
+  assert.equal(await browser.text(), opts.html);
+  const etag = browser.headers.get('etag')!;
+  const same = route(new Request(url, { headers: { 'If-None-Match': etag } }));
+  assert.equal(same.status, 304);
+});
+
+test('GET and HEAD use the negotiated variant only for an exact custom header match', async () => {
+  const handle = createWebAppRoute({
+    ...opts,
+    requestHeader: { name: 'X-Prefer', value: 'app' },
+    responseHeader: { name: 'X-Result', value: 'ready' },
+  });
+  for (const value of ['app', 'unknown', 'app-v2']) {
+    const headers = { 'x-prefer': value };
+    const get = handle(new Request(url, { headers }));
+    const head = handle(new Request(url, { method: 'HEAD', headers }));
+    const inline = value === 'app';
+    assert.equal(head.status, 200);
+    assert.equal(await head.text(), '');
+    assert.deepEqual([...head.headers], [...get.headers]);
+    assert.equal(get.headers.get('vary'), 'X-Prefer, Accept-Encoding');
+    assert.equal(get.headers.get('x-result'), inline ? 'ready' : null);
+    assert.equal(get.headers.has('webapp-format'), false);
+    assert.equal(get.headers.has('webapp-signature'), inline);
+    assert.equal(await get.text(), inline ? opts.inlineHtml : opts.html);
+  }
+});
+
 async function serverResponse() {
   const response = route(new Request(url, { headers: requestHeaders }));
   return {

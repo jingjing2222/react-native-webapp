@@ -1,11 +1,21 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
 import { createLoader, type Loader } from '../src/core/loader';
+import { isHTML } from '../src/core/protocol';
 import { createMMKVStorage } from '../src/core/storage';
 import type { Storage, WebAppResponse, WebAppEvent } from '../src/core/types';
 import { defaults, deferred, fakeRuntime, html, origin, plain, Store, url } from './runtime';
 
 const mount = (loader: Loader, raw = url) => loader.acquire(loader.target(raw)!, 'mount');
+
+test('custom transport accepts the same content types as Java and Foundation', () => {
+  const cases = readFileSync('test/files/content-types.txt', 'utf8').trim().split('\n');
+  for (const line of cases) {
+    const type = line.slice(2);
+    assert.equal(isHTML({ 'content-type': type }), line.startsWith('1 '), type);
+  }
+});
 
 test('preload and a concurrent mount share the only request, including across fragments', async () => {
   const reply = deferred<WebAppResponse>();
@@ -20,6 +30,29 @@ test('preload and a concurrent mount share the only request, including across fr
   assert.equal((await mount(app)).source, 'memory');
   assert.equal(app.target(url + '#after')!.displayURL, url + '#after');
   assert.equal(requests.length, 1);
+});
+
+test('capacity trimming waits for every subscriber of a shared request', async () => {
+  const first = deferred<WebAppResponse>();
+  const second = deferred<WebAppResponse>();
+  const { runtime, requests } = fakeRuntime((uri) =>
+    uri === url ? first.promise : second.promise,
+  );
+  const app = createLoader({ ...defaults, maxEntries: 1 }, runtime, URL);
+  const preload = app.preload(url);
+  const screen = mount(app, url + '#details');
+  const other = app.preload(origin + '/other');
+  first.resolve(html('first'));
+  const results = await Promise.allSettled([preload, screen]);
+  second.resolve(html('second'));
+  await other;
+  await app.flush();
+  assert.deepEqual(
+    results.map((r) => r.status),
+    ['fulfilled', 'fulfilled'],
+  );
+  assert.equal(requests.length, 2);
+  assert.equal((await mount(app)).source, 'storage');
 });
 
 test('native memory and file hits never copy HTML through the JS loader', async () => {
@@ -355,6 +388,41 @@ test('redirects, login cookies and non-HTML responses go to the stock WebView', 
   ]) {
     const { runtime } = fakeRuntime(() => response);
     assert.equal((await mount(createLoader(defaults, runtime, URL))).kind, 'passthrough');
+  }
+});
+
+test('a redirect during refresh retires the previous document in memory and on disk', async () => {
+  let redirected = false;
+  const { runtime, requests, files } = fakeRuntime(() =>
+    redirected ? { status: 302, headers: { location: origin + '/new' } } : html('former'),
+  );
+  const storage = new Store();
+  const options = { ...defaults, staleTimeMs: 0, storage };
+  const app = createLoader(options, runtime, URL);
+  await app.preload(url);
+  await app.flush();
+  assert.equal(files.size, 1);
+  redirected = true;
+  // The already opened screen keeps its document during revalidation.
+  assert.equal((await mount(app)).source, 'memory');
+  await new Promise<void>((resolve) => setImmediate(resolve));
+  await app.flush();
+  assert.equal(requests.length, 2);
+  assert.equal(files.size, 0);
+  assert.equal(storage.data.size, 0);
+  assert.equal((await mount(app)).kind, 'passthrough');
+  assert.equal((await mount(createLoader(options, runtime, URL))).kind, 'passthrough');
+});
+
+test('unsupported HTML charsets bypass body import and cannot masquerade as inline', async () => {
+  for (const marked of [false, true]) {
+    const { runtime, documents } = fakeRuntime();
+    const headers = { 'Content-Type': 'text/html; charset="iso-8859-1"' };
+    const request = () => (marked ? html('café', headers) : plain(headers));
+    const app = createLoader({ ...defaults, request }, runtime, URL);
+    if (marked) await assert.rejects(mount(app), /inline HTML/);
+    else assert.equal((await mount(app)).kind, 'passthrough');
+    assert.equal(documents.size, 0);
   }
 });
 

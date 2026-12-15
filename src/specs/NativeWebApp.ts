@@ -27,6 +27,7 @@ export interface Spec extends TurboModule {
   contains(id: string): boolean;
   verifySignature(key: string, payload: string, signature: string): Promise<boolean>;
   display(tag: number, id: string, url: string, headers: string): Promise<void>;
+  startupFailed(tag: number, url: string): Promise<boolean>;
 }
 
 export default TurboModuleRegistry.get<Spec>('RNWebApp');

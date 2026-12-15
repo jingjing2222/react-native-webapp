@@ -7,6 +7,8 @@ This experiment changes where a resource is delivered while keeping the screen, 
 | Android 14 arm64 emulator    | [Public](../../docs/measurements/field-tables.md)     | [Paced](../../docs/measurements/paced-tables.md)     |
 | iOS 26.5 iPhone 16 simulator | [Public](../../docs/measurements/ios-field-tables.md) | [Paced](../../docs/measurements/ios-paced-tables.md) |
 
+The [host mounting experiment](../../docs/premount.md) fixes document delivery and changes when the view mounts. Run `npm run check:premount` to verify those samples separately.
+
 ## Workloads
 
 | Case   | Inline version                                       | Separate version                                                         |

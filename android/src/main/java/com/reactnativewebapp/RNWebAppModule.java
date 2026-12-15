@@ -105,8 +105,8 @@ public final class RNWebAppModule extends NativeWebAppSpec {
         WritableMap result = Arguments.createMap();
         result.putInt("status", response.code());
         result.putString("headers", fields.toString());
-        if (response.code() == 200 && !fields.has("set-cookie") && response.body() != null &&
-            fields.optString("content-type").toLowerCase(Locale.ROOT).startsWith("text/html")) {
+        if (response.code() == 200 && !fields.has("set-cookie") && !fields.has("set-cookie2") &&
+            response.body() != null && DocumentType.accepts(fields.optString("content-type"))) {
           var body = response.body();
           if (body.contentLength() > limit || body.source().request((long) limit + 1)) {
             throw new IOException("Document exceeds maxBytes");
@@ -192,6 +192,25 @@ public final class RNWebAppModule extends NativeWebAppSpec {
       return;
     }
     UiThreadUtil.runOnUiThread(() -> displayWhenMounted((int) tag, document, url, headers, 60, promise));
+  }
+
+  // Only read a boolean from the initial page. No message handler or JS interface is exposed.
+  @Override public void startupFailed(double tag, String url, Promise promise) {
+    UiThreadUtil.runOnUiThread(() -> {
+      try {
+        var manager = UIManagerHelper.getUIManagerForReactTag(getReactApplicationContext(), (int) tag);
+        WebView view = manager == null ? null : webView(manager.resolveView((int) tag));
+        if (view == null || !url.equals(view.getUrl()) || !view.getSettings().getJavaScriptEnabled()) {
+          promise.resolve(false);
+          return;
+        }
+        view.evaluateJavascript("window.__RNWA_BOOT_ERROR__ === true",
+            result -> promise.resolve("true".equals(result) && url.equals(view.getUrl())));
+      } catch (RuntimeException ignored) {
+        // A view can disappear after the finish event. Only an explicit failure triggers a retry.
+        promise.resolve(false);
+      }
+    });
   }
 
   private void displayWhenMounted(int tag, DocumentStore.Document document, String url,

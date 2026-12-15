@@ -8,8 +8,8 @@ import React, {
   type ForwardedRef,
 } from 'react';
 import type { WebViewProps } from 'react-native-webview';
-import { createLoader } from './core/loader';
-import { replayHeaders } from './core/protocol';
+import { createLoader, RequestError } from './core/loader';
+import { FORMAT, replayHeaders } from './core/protocol';
 import type { Headers, LoaderOptions, Runtime, Target, URLParser } from './core/types';
 
 export type NativeConfig = NonNullable<WebViewProps['nativeConfig']>;
@@ -37,7 +37,7 @@ type Source = {
   body?: string;
   headers?: Headers | { name: string; value: string }[];
 };
-type Event = { nativeEvent: { url?: string } };
+type Event = { nativeEvent: { url?: string }; persist?(): void };
 type HostProps = {
   source?: Source;
   newSource?: Source;
@@ -47,6 +47,8 @@ type HostProps = {
   onLoadingProgress?: (event: Event) => void;
   onLoadingFinish?: (event: Event) => void;
   onLoadingError?: (event: Event) => void;
+  onRenderProcessGone?: (event: Event) => void;
+  onContentProcessDidTerminate?: (event: Event) => void;
   [key: string]: unknown;
 };
 
@@ -72,6 +74,20 @@ function getTarget(props: HostProps, loader: ReturnType<typeof createLoader>) {
     ? Object.fromEntries(source.headers.map(({ name, value }) => [name, value]))
     : source.headers;
   return loader.target(source.uri, headers);
+}
+
+// Keep source headers supplied by the caller, even on the legacy host. Never
+// carry an inline negotiation header into the ordinary browser request.
+function browserSource(source: Source, marker: string): Source {
+  const headers = source.headers;
+  if (!headers) return source;
+  const keep = (key: string) => key.toLowerCase() !== marker;
+  return {
+    ...source,
+    headers: Array.isArray(headers)
+      ? headers.filter(({ name }) => keep(name))
+      : Object.fromEntries(Object.entries(headers).filter(([name]) => keep(name))),
+  };
 }
 
 function loadError(url: string, tag: number | null, error: unknown) {
@@ -112,6 +128,7 @@ function merge(base: WebAppOptions, overrides: Partial<WebAppOptions>): WebAppOp
 export function bindWebApp(options: WebAppOptions, bindings: Bindings): WebApp {
   const { runtime, parse } = bindings;
   const loader = createLoader(options, runtime, parse);
+  const marker = (options.requestHeader ?? FORMAT).name.toLowerCase();
   const Host = (options.nativeConfig?.component ?? bindings.host) as ComponentType<HostProps>;
 
   function Document({
@@ -125,10 +142,37 @@ export function bindWebApp(options: WebAppOptions, bindings: Bindings): WebApp {
   }) {
     const [passthrough, setPassthrough] = useState(false);
     const view = useRef<unknown>(null);
-    const onError = useRef(hostProps.onLoadingError);
+    const latest = useRef(hostProps);
+    const initial = useRef<{ id: string; checking: boolean } | null>(null);
+    const retired = useRef(false);
     useLayoutEffect(() => {
-      onError.current = hostProps.onLoadingError;
+      latest.current = hostProps;
     });
+
+    function direct() {
+      if (retired.current) return;
+      retired.current = true;
+      initial.current = null;
+      setPassthrough(true);
+    }
+
+    function fail(error: unknown, retry: boolean) {
+      if (retired.current) return;
+      initial.current = null;
+      if (retry && !options.requireInline) direct();
+      else
+        latest.current.onLoadingError?.(
+          loadError(target.displayURL, bindings.tag(view.current), error),
+        );
+    }
+
+    function failedStartup(error: Error) {
+      const attempt = initial.current;
+      if (!attempt || retired.current) return;
+      loader.emit({ type: 'error', phase: 'display', error });
+      void loader.discard(target, attempt.id);
+      fail(error, true);
+    }
     const ref = useCallback(
       (node: unknown) => {
         view.current = node;
@@ -142,17 +186,20 @@ export function bindWebApp(options: WebAppOptions, bindings: Bindings): WebApp {
     // Re-rendering the public WebView must not trigger another navigation.
     useLayoutEffect(() => {
       let current = true;
+      retired.current = false;
       let phase: 'load' | 'display' = 'load';
       async function mount() {
         const result = await loader.acquire(target, 'mount');
         if (!current) return;
         if (result.kind === 'passthrough') {
-          setPassthrough(true);
+          direct();
           return;
         }
         phase = 'display';
         const tag = bindings.tag(view.current);
         if (tag == null) throw new Error('The WebView host must forward its native ref');
+        if (result.kind === 'inline')
+          initial.current = { id: result.document.id, checking: false };
         await runtime.display(
           tag,
           result.document.id,
@@ -161,32 +208,93 @@ export function bindWebApp(options: WebAppOptions, bindings: Bindings): WebApp {
         );
       }
       void mount().catch((error: unknown) => {
-        if (!current) return;
+        if (!current || retired.current) return;
         if (phase === 'display') loader.emit({ type: 'error', phase, error });
-        onError.current?.(loadError(target.displayURL, bindings.tag(view.current), error));
+        fail(error, phase === 'display' || error instanceof RequestError);
       });
       return () => {
         current = false;
+        retired.current = true;
+        initial.current = null;
       };
     }, []);
 
-    // Withhold the initial URI until classification. Android may emit an
-    // about:blank event both while mounting and when retiring the previous view.
-    const filter = (callback: ((event: Event) => void) | undefined) => (event: Event) => {
+    const { source, newSource, ...rest } = hostProps;
+    if (passthrough) {
+      // A fresh host avoids the WebView's same-URL navigation suppression.
+      // There are no SDK retry handlers on this browser navigation.
+      return (
+        <Host
+          key="web"
+          {...rest}
+          ref={ref}
+          {...(source && { source: browserSource(source, marker) })}
+          {...(newSource && { newSource: browserSource(newSource, marker) })}
+        />
+      );
+    }
+
+    const matches = (url?: string) => url === target.displayURL || url === target.url;
+    const filter = (callback?: (event: Event) => void) => (event: Event) => {
       const url = event.nativeEvent.url;
-      if (!url || url === 'about:blank') return;
+      if (retired.current || !url || url === 'about:blank') return;
       callback?.(event);
     };
-    const { source, newSource, ...rest } = hostProps;
+    const finish = (event: Event) => {
+      const attempt = initial.current;
+      if (!attempt || !matches(event.nativeEvent.url)) {
+        hostProps.onLoadingFinish?.(event);
+        return;
+      }
+      if (attempt.checking) return;
+      attempt.checking = true;
+      event.persist?.();
+      // WebKit can deliver didFinish before the entry's unhandledrejection task.
+      // Let that task run before the one-time probe. Painting is independent.
+      requestAnimationFrame(async () => {
+        if (initial.current !== attempt || retired.current) return;
+        const tag = bindings.tag(view.current);
+        const failed =
+          tag != null &&
+          (await runtime.startupFailed(tag, target.displayURL).catch(() => false));
+        if (initial.current !== attempt || retired.current) return;
+        if (failed) failedStartup(new Error('The inline entry script failed during startup'));
+        else {
+          initial.current = null;
+          latest.current.onLoadingFinish?.(event);
+        }
+      });
+    };
+    const processGone = (callback?: (event: Event) => void) => (event: Event) => {
+      if (retired.current) return;
+      if (initial.current && !options.requireInline) {
+        failedStartup(new Error('The WebView process stopped during startup'));
+      } else {
+        initial.current = null;
+        callback?.(event);
+      }
+    };
     return (
       <Host
         {...rest}
         ref={ref}
-        {...(passthrough && { source, newSource })}
-        onLoadingStart={filter(hostProps.onLoadingStart)}
+        onLoadingStart={filter((event) => {
+          if (initial.current?.checking || !matches(event.nativeEvent.url))
+            initial.current = null;
+          hostProps.onLoadingStart?.(event);
+        })}
         onLoadingProgress={filter(hostProps.onLoadingProgress)}
-        onLoadingFinish={filter(hostProps.onLoadingFinish)}
-        onLoadingError={filter(hostProps.onLoadingError)}
+        onLoadingFinish={filter(finish)}
+        onLoadingError={filter((event) => {
+          if (initial.current && matches(event.nativeEvent.url) && !options.requireInline)
+            failedStartup(new Error('The initial inline navigation failed'));
+          else {
+            initial.current = null;
+            hostProps.onLoadingError?.(event);
+          }
+        })}
+        onRenderProcessGone={processGone(hostProps.onRenderProcessGone)}
+        onContentProcessDidTerminate={processGone(hostProps.onContentProcessDidTerminate)}
       />
     );
   }

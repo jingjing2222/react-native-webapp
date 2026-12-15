@@ -8,6 +8,22 @@
   RNWACompletion _completion;
 }
 
+// Check the declared encoding before consuming any bytes. The browser can
+// navigate to documents that the UTF-8 store cannot represent.
++ (BOOL)acceptsContentType:(NSString *)contentType
+{
+  NSArray<NSString *> *parts = [contentType.lowercaseString componentsSeparatedByString:@";"];
+  NSCharacterSet *space = NSCharacterSet.whitespaceAndNewlineCharacterSet;
+  if (![[parts.firstObject stringByTrimmingCharactersInSet:space] isEqualToString:@"text/html"]) return NO;
+  for (NSUInteger i = 1; i < parts.count; i++) {
+    NSArray<NSString *> *param = [parts[i] componentsSeparatedByString:@"="];
+    if (![[param.firstObject stringByTrimmingCharactersInSet:space] isEqualToString:@"charset"]) continue;
+    NSString *charset = [param.lastObject stringByTrimmingCharactersInSet:space];
+    if (param.count != 2 || (![charset isEqualToString:@"utf-8"] && ![charset isEqualToString:@"\"utf-8\""])) return NO;
+  }
+  return YES;
+}
+
 + (void)start:(NSURLRequest *)request
         limit:(NSUInteger)limit
       timeout:(NSTimeInterval)timeout
@@ -58,7 +74,7 @@
     fields[key] = [key hasPrefix:@"set-cookie"] ? @"" : [http.allHeaderFields[name] description];
   }
   _headers = fields;
-  if (_status != 200 || ![http.MIMEType.lowercaseString isEqualToString:@"text/html"] ||
+  if (_status != 200 || ![RNWADownload acceptsContentType:fields[@"content-type"]] ||
       fields[@"set-cookie"] || fields[@"set-cookie2"]) {
     [self finish:nil];
     completionHandler(NSURLSessionResponseCancel);

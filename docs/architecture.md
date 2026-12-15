@@ -20,28 +20,13 @@ WebView mount ───────┘                         ├─ native fil
 
 ## Options
 
-Options apply to `createWebApp(options)` and `app.extend(overrides)`. Keep client instances stable. Only `origins` is required.
+See the [API reference](./api.md#webappoptions) for every option, default and method. A client holds request and cache policy. An extended client inherits those settings and gets its own memory slots.
 
-| Option                            | Default                                    | Purpose                                                                                                                      |
-| --------------------------------- | ------------------------------------------ | ---------------------------------------------------------------------------------------------------------------------------- |
-| `origins`                         | required                                   | Exact HTTPS origins, including ports. Supply ASCII or punycode hostnames.                                                    |
-| `shouldHandle(url)`               | accept in-scope URLs                       | Select public routes. Return false to preserve the original WebView navigation.                                              |
-| `storage`                         | none                                       | Optional string KV index of digests. Native files always own the bytes.                                                      |
-| `namespace`                       | `default`                                  | Separate channels, storage schema versions and account scopes.                                                               |
-| `headers`                         | none                                       | Public representation headers. Per-source headers override these.                                                            |
-| `requestHeader`, `responseHeader` | `{name:'WebApp-Format',value:'inline-v1'}` | Change either side of content negotiation independently.                                                                     |
-| `request`                         | native GET                                 | Supply a custom transport with URL, headers, abort signal, timeout and size limit. Return status, headers and optional HTML. |
-| `publicKey`                       | none                                       | Verify marked HTML against a pinned P-256 key, including on restore.                                                         |
-| `verify(document)`                | none                                       | Additional sync or async validation over URL, headers, digest and byte length.                                               |
-| `requireInline`                   | false                                      | Reject unmarked or unsupported responses on eligible requests. Excluded sources still use WebView directly.                  |
-| `staleTimeMs`                     | 60,000                                     | Start a conditional background update on a later lookup.                                                                     |
-| `maxAgeMs`                        | 86,400,000                                 | Hard limit on reuse. An earlier HTTP expiry wins.                                                                            |
-| `preloadTimeMs`                   | 15,000                                     | Maximum one-shot handoff time for ordinary HTML.                                                                             |
-| `maxEntries`                      | 8                                          | Number of settled memory entries per client. Native bytes also have a shared 32 MiB budget, subject to eviction.             |
-| `maxBytes`                        | 4 MiB                                      | Decoded UTF-8 limit per document, up to 16 MiB.                                                                              |
-| `timeoutMs`                       | 10,000                                     | Native request deadline and custom transport abort deadline.                                                                 |
-| `nativeConfig`                    | original host                              | Compose existing component, props and view manager. Keep source and ref under WebView control.                               |
-| `onEvent`                         | none                                       | Observe `resolved`, `stored`, `invalidated` and `error`. Avoid logging sensitive URLs.                                       |
+### First navigation and recovery
+
+The adapter withholds the source while resolving the document. The build plugin adds a temporary error listener to inline HTML. Only a boolean can be read by the native startup probe. WebKit can finish loading before reporting an unhandled rejection. The adapter schedules a single probe on the next RN frame before forwarding the initial finish event. This can defer the host's `onLoad` callback. It does not gate WebView painting. The probe checks the native view and URL. A late callback from a replaced or unmounted page is ignored.
+
+The recovery path mounts a fresh host for the original source and removes the format marker. The host receives normal WebView event handlers with no retry logic. A matching failed entry is invalidated without waiting for disk I/O. Invalidations, policy failures and strict mode cannot silently switch to an unsigned navigation. [Recovery cases and limits](./loading.md#startup-recovery)
 
 ### Request and cache identity
 
@@ -62,7 +47,7 @@ The default lookup order is a native memory handle, a native file, then the serv
 - Invalidate through the owning client to drop its memory entry, cancel reuse of a late response, and remove the disk record and any index entry. Independent clients can still have active handles. Switch namespaces when changing accounts or trust boundaries. Keep secrets and personalized HTML out of every cache.
 - Only verified, cacheable inline responses are persisted. `private`, `no-store`, `no-cache`, zero lifetime, cookies and unkeyed Vary fields prevent reuse. A response already being delivered to callers can finish. A prepared ordinary response is consumed once.
 - The first reuse after `staleTimeMs` can display the old document and start an update. Expired entries wait for a response. The loader uses the representation's ETag, rechecks a 304 and retries without a validator if the native bytes were evicted.
-- A valid ordinary response during refresh replaces the cached inline entry. An invalid marked response never falls back to executing that body. A failed background update preserves the last accepted entry until expiry.
+- A valid ordinary response during refresh replaces the cached inline entry. A redirect or another response handed to the browser retires the old memory entry, file and optional index. A transport or validation error during refresh leaves the accepted document available until expiry.
 - A custom request must return the original response without following redirects. The JS transport receives text and incurs JS copies. The native client is preferable for large documents.
 - This preview implements conditional delivery and replacement. It does not implement release sequencing, crash rollback, bundle deltas, a service worker cache or an offline guarantee after hard expiry.
 
@@ -84,5 +69,5 @@ Use a separate key per trust boundary. [The release builder](../demo/release.mjs
 
 - iOS 15.1+ passes bytes to [WKWebView.loadSimulatedRequest](https://developer.apple.com/documentation/webkit/wkwebview/loadsimulatedrequest%28_%3Aresponse%3Aresponsedata%3A%29). Android 8+ temporarily installs a [main-document interceptor](../android/src/main/java/com/reactnativewebapp/DocumentClient.java) and restores the host's client. Both use the original HTTPS URL and selected response headers. The platform must receive and verify the full body first.
 - Redirection cannot be represented by Android [WebResourceResponse](https://developer.android.com/reference/android/webkit/WebResourceResponse). Redirects, cookies and unsupported response types can require another navigation through WebView. Session-dependent pages should opt out up front. A regular page can still receive host-provided WebView callbacks. Validate bridge messages and navigation in the host.
-- Preload prepares bytes. The existing WebView is created on mount. Browser reload, back/forward, internal links, subresources, service workers and browser caches remain outside the loader. Path-level KV separation does not partition web cookies or localStorage.
+- Preload prepares bytes. The WebView is created on mount. See the [isolated early-mount experiment](./premount.md). Browser reload, back/forward, internal links, subresources, service workers and browser caches remain outside the loader. Path-level KV separation does not partition web cookies or localStorage.
 - The adapter depends on WebView's internal source host module and its ref resolving to a native view containing WKWebView or android.webkit.WebView. React Native's iOS registry lookup uses `viewRegistry_DEPRECATED`. Re-run the [device checks](../test/device/README.md) when upgrading either peer.

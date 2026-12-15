@@ -1,0 +1,13 @@
+1 text/html
+1 text/html; charset=utf-8
+1 TEXT/HTML ; Charset = "UTF-8"
+1 text/html; version=4; charset=UTF-8
+0 text/html; charset=iso-8859-1
+0 text/html; charset="windows-1252"
+0 text/html; charset = utf-16
+0 text/html; charset=utf-8; charset=latin1
+0 text/html; charset=
+0 text/html; charset
+0 text/html-extra; charset=utf-8
+0 application/xhtml+xml
+0 application/pdf

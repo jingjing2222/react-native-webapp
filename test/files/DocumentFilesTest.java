@@ -31,6 +31,9 @@ public final class DocumentFilesTest {
     }
     assert files.read(key, 100) == null;
     files.remove(key);
+    for (String line : Files.readAllLines(new File("test/files/content-types.txt").toPath())) {
+      assert DocumentType.accepts(line.substring(2)) == line.startsWith("1 ") : line;
+    }
     files.write(key, metadata, html);
     File path = root.listFiles()[0];
     assert path.getName().matches("[a-f0-9]{64}\\.rnwa");
@@ -42,6 +45,11 @@ public final class DocumentFilesTest {
     files.write(key, "updated", html);
     assert root.listFiles().length == 1;
     assert files.read(key, 100).metadata.equals("updated");
+    // A well-formed record from a different format must still be a miss.
+    byte[] otherVersion = Files.readAllBytes(path.toPath());
+    otherVersion[3] = '1';
+    Files.write(path.toPath(), otherVersion);
+    reject(() -> files.read(key, 100));
     // A valid magic prefix alone must never cause a large allocation or a partial hit.
     for (int count : new int[]{0, -1, 2, 65537, Integer.MAX_VALUE}) {
       Files.write(path.toPath(), ByteBuffer.allocate(10).putInt(0x524e5732).putInt(count)

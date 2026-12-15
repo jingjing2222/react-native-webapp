@@ -211,6 +211,22 @@ RCT_EXPORT_MODULE(RNWebApp)
   resolve(nil);
 }
 
+- (void)startupFailed:(double)tag url:(NSString *)url
+                resolve:(RCTPromiseResolveBlock)resolve reject:(RCTPromiseRejectBlock)reject
+{
+  dispatch_async(dispatch_get_main_queue(), ^{
+    WKWebView *view = FindWebView([self->_viewRegistry_DEPRECATED viewForReactTag:@(tag)]);
+    if (![view.URL.absoluteString isEqualToString:url]) {
+      resolve(@NO);
+      return;
+    }
+    [view evaluateJavaScript:@"window.__RNWA_BOOT_ERROR__ === true"
+           completionHandler:^(id result, NSError *error) {
+      resolve(@(!error && [result isEqual:@YES] && [view.URL.absoluteString isEqualToString:url]));
+    }];
+  });
+}
+
 - (std::shared_ptr<facebook::react::TurboModule>)getTurboModule:
     (const facebook::react::ObjCTurboModule::InitParams &)params
 {

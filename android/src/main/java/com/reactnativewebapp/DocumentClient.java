@@ -2,6 +2,7 @@ package com.reactnativewebapp;
 
 import android.graphics.Bitmap;
 import android.net.http.SslError;
+import android.webkit.RenderProcessGoneDetail;
 import android.webkit.SslErrorHandler;
 import android.webkit.WebResourceError;
 import android.webkit.WebResourceRequest;
@@ -86,5 +87,9 @@ final class DocumentClient extends WebViewClient {
 
   @Override public void onReceivedSslError(WebView view, SslErrorHandler handler, SslError error) {
     original.onReceivedSslError(view, handler, error);
+  }
+
+  @Override public boolean onRenderProcessGone(WebView view, RenderProcessGoneDetail detail) {
+    return original.onRenderProcessGone(view, detail);
   }
 }

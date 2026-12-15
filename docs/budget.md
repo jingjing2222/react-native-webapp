@@ -13,6 +13,8 @@ For a React screen like the [live calculator](https://webapp.jingjing2222.com/),
 
 For a large hero image that determines LCP, start its separate request early and reserve its dimensions. Delaying every image until user input can hurt the visible result. Use the plugin's `allowRemoteAsset` to keep intentional media, CSS URLs and matching image or font preloads. Set `brotliQuality` to match the delivery server. Split separate features into independent document builds if the initial route would otherwise pull in all of their code. The default plugin checks script chunk dependencies.
 
+The [separate host timing experiment](./premount.md) holds the document in memory and varies when the host mounts the WebView.
+
 ## Measuring the decision
 
 In the Android [controlled replay](./measurements/paced-tables.md) we delayed each response by 80 ms and scheduled its bytes at 10 Mbps. The 65.6 KB React screen painted in 283 ms on a first request, 147 ms after preload and 169 ms from a native file. A stock WebView navigating to the separate build took 293 ms with cold assets and 169 ms with warm assets. Preloading the inline document took 137 ms before the mount. These are medians over 12 fresh WebView mounts in a running Android app.

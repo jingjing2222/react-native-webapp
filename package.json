@@ -51,6 +51,7 @@
     "build": "tsc -p tsconfig.build.json",
     "typecheck": "tsc --noEmit",
     "test": "tsx --test test/*.test.ts test/field/*.test.mjs",
+    "test:mutation": "node test/mutation/run.mjs",
     "format": "prettier --write .",
     "check": "prettier --check . && npm run typecheck && npm run build && npm test",
     "prepare": "npm run build",
@@ -60,6 +61,7 @@
     "verify:demo": "tsx scripts/verify-demo.ts",
     "release:field": "node demo/release.mjs && node test/field/build.mjs && node test/field/check.mjs",
     "analyze:field": "node test/field/analyze.mjs",
+    "check:premount": "node test/field/premount.mjs android && node test/field/premount.mjs ios",
     "check:field": "node test/field/analyze.mjs --check && node test/field/analyze.mjs --check --paced && node test/field/analyze.mjs --check --ios && node test/field/analyze.mjs --check --ios --paced && node test/field/restore.mjs --check && node test/field/pacing.mjs && node test/field/pacing.mjs --ios",
     "verify:field": "tsx test/field/verify.ts",
     "test:files": "sh test/files/run.sh"

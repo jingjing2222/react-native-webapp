@@ -90,6 +90,9 @@ export function fakeRuntime(
     async display(tag, id, url, headers) {
       displays.push({ tag, id, url, headers: JSON.parse(headers) });
     },
+    async startupFailed() {
+      return false;
+    },
     async verifySignature(key, payload, sig) {
       const bytes = Buffer.from(key, 'base64');
       const point = createPublicKey({

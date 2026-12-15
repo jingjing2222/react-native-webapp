@@ -17,7 +17,10 @@ import {
 import { defaults, deferred, fakeRuntime, html, plain, url } from './runtime';
 import type { WebAppResponse } from '../src/core/types';
 
-Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
+Object.assign(globalThis, {
+  IS_REACT_ACT_ENVIRONMENT: true,
+  requestAnimationFrame: (fn: FrameRequestCallback) => queueMicrotask(() => fn(0)),
+});
 
 function setup(opts: Partial<WebAppOptions> = {}, runtime = fakeRuntime()) {
   type Props = Record<string, unknown>;
@@ -120,6 +123,7 @@ test('POST, static HTML, incognito and credentialed sources remain ordinary WebV
     { newSource: { uri: url, method: 'POST', body: 'value' } },
     { newSource: { html: '<p>original</p>' } },
     { incognito: true },
+    { basicAuthCredential: { username: 'demo', password: 'demo' } },
     { newSource: { uri: url, headers: [{ name: 'Authorization', value: 'token' }] } },
     { newSource: { uri: 'https://elsewhere.example' } },
   ]) {
@@ -191,9 +195,231 @@ test('a late internal blank event does not leak to the host', async () => {
   await base.mount({
     onLoadingFinish: (e: { nativeEvent: { url: string } }) => urls.push(e.nativeEvent.url),
   });
-  for (const address of ['about:blank', url, 'about:blank']) {
-    base.props().onLoadingFinish({ nativeEvent: { url: address } });
-  }
+  await act(async () => {
+    for (const address of ['about:blank', url, 'about:blank']) {
+      base.props().onLoadingFinish({ nativeEvent: { url: address } });
+    }
+  });
   assert.deepEqual(urls, [url]);
+  await base.close();
+});
+
+test('a transport error falls back once on mount, never on preload or in strict mode', async () => {
+  for (const requireInline of [false, true]) {
+    const base = setup({
+      requireInline,
+      request() {
+        throw new Error('offline');
+      },
+    });
+    const errors: unknown[] = [];
+    await assert.rejects(base.client.preload(url), /offline/);
+    await base.mount({ onLoadingError: (event: unknown) => errors.push(event) });
+    if (requireInline) {
+      assert.equal(errors.length, 1);
+      assert.equal(base.props().source, undefined);
+    } else {
+      assert.deepEqual(base.props().source, { uri: url });
+      assert.equal(errors.length, 0);
+      const error = { nativeEvent: { url } };
+      base.props().onLoadingError(error);
+      assert.deepEqual(errors, [error]);
+    }
+    await base.close();
+  }
+});
+
+test('display failure remounts a browser host with both original sources minus the marker', async () => {
+  const base = setup({ requestHeader: { name: 'X-Variant', value: 'inline' } });
+  base.runtime.display = async () => {
+    throw Error('display failed');
+  };
+  const uri = url + '#saved';
+  const headers = { 'X-Channel': 'blue', 'X-VaRIant': 'inline' };
+  await base.mount({
+    source: { uri, headers },
+    newSource: {
+      uri,
+      headers: Object.entries(headers).map(([name, value]) => ({ name, value })),
+    },
+  });
+  assert.equal(base.requests.length, 1);
+  assert.deepEqual(base.props().source, { uri, headers: { 'X-Channel': 'blue' } });
+  assert.deepEqual(base.props().newSource, {
+    uri,
+    headers: [{ name: 'X-Channel', value: 'blue' }],
+  });
+  await base.close();
+});
+
+test('one failed startup removes the failed document and reopens the original URL', async () => {
+  for (const callback of [
+    'onLoadingFinish',
+    'onLoadingError',
+    'onRenderProcessGone',
+    'onContentProcessDidTerminate',
+  ]) {
+    const base = setup();
+    base.runtime.startupFailed = async () => true;
+    const uri = url + '#section';
+    const source = { uri };
+    const props = { newSource: source, source };
+    await base.mount(props);
+    const host = base.ref.current;
+    const retire = base.props()[callback];
+    await act(async () => retire({ nativeEvent: { url: uri } }));
+    await base.client.flush();
+    assert.notEqual(base.ref.current, host);
+    assert.equal(base.files.size, 0);
+    assert.deepEqual(base.props().newSource, source);
+    const browser = base.ref.current;
+    await act(async () => retire({ nativeEvent: { url: uri } }));
+    await base.change(props);
+    assert.equal(base.ref.current, browser);
+    assert.equal(base.requests.length, 1);
+    await base.close();
+  }
+});
+
+test('strict startup failure reports the error without opening an unsigned page', async () => {
+  const base = setup({ requireInline: true });
+  base.runtime.startupFailed = async () => true;
+  const errors: unknown[] = [];
+  await base.mount({ onLoadingError: (event: unknown) => errors.push(event) });
+  await act(async () => base.props().onLoadingFinish({ nativeEvent: { url } }));
+  assert.equal(errors.length, 1);
+  assert.equal(base.props().source, undefined);
+  await base.close();
+});
+
+test('an old probe cannot navigate a new source, later navigations pass through', async () => {
+  const late = deferred<boolean>();
+  const base = setup();
+  let probes = 0;
+  base.runtime.startupFailed = () => {
+    probes++;
+    return late.promise;
+  };
+  const errors: unknown[] = [];
+  const onLoadingError = (e: unknown) => errors.push(e);
+  await base.mount({ onLoadingError });
+  await act(async () => base.props().onLoadingFinish({ nativeEvent: { url } }));
+  assert.equal(probes, 1);
+  const next = url + '&page=2';
+  await base.change({ newSource: { uri: next }, onLoadingError });
+  await act(async () => late.resolve(true));
+  assert.equal(base.props().newSource, undefined);
+  assert.deepEqual(
+    base.displays.map((d) => d.url),
+    [url, next],
+  );
+  const nav = { nativeEvent: { url: next + '&page=3' } };
+  base.props().onLoadingStart(nav);
+  base.props().onLoadingError(nav);
+  assert.deepEqual(errors, [nav]);
+  await base.close();
+});
+
+test('an inline page keeps its fragment and gets one delayed startup check', async () => {
+  const base = setup();
+  const uri = url + '#details';
+  const probes: Array<[number, string]> = [];
+  base.runtime.startupFailed = async (tag, display) => {
+    probes.push([tag, display]);
+    return false;
+  };
+  const loaded: unknown[] = [];
+  await base.mount({
+    newSource: { uri },
+    onLoadingFinish: (event: unknown) => loaded.push(event),
+  });
+  assert.equal(base.requests[0]?.url, url);
+  assert.equal(base.displays[0]?.url, uri);
+  const event = { nativeEvent: { url: uri } };
+  await act(async () => {
+    base.props().onLoadingFinish(event);
+    base.props().onLoadingFinish(event);
+    assert.deepEqual(probes, []);
+    assert.deepEqual(loaded, []);
+  });
+  assert.deepEqual(probes, [[17, uri]]);
+  assert.deepEqual(loaded, [event]);
+  await base.close();
+});
+
+test('an unavailable probe leaves a successfully loaded screen alone', async () => {
+  const base = setup();
+  base.runtime.startupFailed = async () => {
+    throw new Error('cannot read the flag');
+  };
+  let finishes = 0;
+  await base.mount({ onLoadingFinish: () => finishes++ });
+  const host = base.ref.current;
+  await act(async () => base.props().onLoadingFinish({ nativeEvent: { url } }));
+  assert.equal(finishes, 1);
+  assert.equal(base.ref.current, host);
+  assert.equal(base.props().source, undefined);
+  await base.close();
+});
+
+test('startup failure keeps a newer release written by background refresh', async () => {
+  const base = setup(
+    { staleTimeMs: 0 },
+    fakeRuntime((_url, headers) =>
+      headers['if-none-match'] ? html('updated') : html('broken', { etag: '"first"' }),
+    ),
+  );
+  base.runtime.startupFailed = async () => true;
+  await base.client.preload(url);
+  await base.mount();
+  await base.client.flush();
+  const displayed = base.displays[0]!;
+  assert.equal(base.documents.get(displayed.id), 'broken');
+  assert.equal([...base.files.values()][0]?.body, 'updated');
+  await act(async () => base.props().onLoadingFinish({ nativeEvent: { url } }));
+  await base.client.flush();
+  assert.deepEqual(base.props().source, { uri: url });
+  assert.equal([...base.files.values()][0]?.body, 'updated');
+  await base.close();
+});
+
+test('an invalidated download cannot trigger a second request if transport fails later', async () => {
+  const pending = deferred<void>();
+  const base = setup(
+    {},
+    fakeRuntime(async () => {
+      await pending.promise;
+      throw new Error('network went away');
+    }),
+  );
+  const errors: unknown[] = [];
+  await base.mount({ onLoadingError: (error: unknown) => errors.push(error) });
+  assert.equal(base.requests.length, 1);
+  await base.client.invalidate(url);
+  await act(async () => pending.resolve());
+  assert.equal(errors.length, 1);
+  assert.equal(base.props().source, undefined);
+  assert.equal(base.displays.length, 0);
+  await base.close();
+});
+
+test('the host receives policy headers and no wire encoding for decoded HTML', async () => {
+  const base = setup(
+    {},
+    fakeRuntime(() =>
+      html('page', {
+        'Content-Encoding': 'br',
+        'Content-Length': '12',
+        'Content-Security-Policy': "default-src 'self'",
+        'Referrer-Policy': 'origin',
+      }),
+    ),
+  );
+  await base.mount();
+  assert.deepEqual(base.displays[0]?.headers, {
+    'content-type': 'text/html; charset=utf-8',
+    'content-security-policy': "default-src 'self'",
+    'referrer-policy': 'origin',
+  });
   await base.close();
 });

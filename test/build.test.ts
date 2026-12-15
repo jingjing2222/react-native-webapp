@@ -68,10 +68,19 @@ test('the build rejects missing assets, split entry chunks and untrusted code UR
   const { inlineHTML } = await import('../src/build/unplugin.mjs');
   const source = { 'index.html': entry('<script type="module" src="./app.js"></script>') };
   assert.throws(() => inlineHTML(source), /Missing/);
-  assert.throws(
-    () => inlineHTML({ ...source, 'app.js': { ...chunk, dynamicImports: ['lazy.js'] } }),
-    /code splitting/,
-  );
+  for (const dependency of [{ imports: ['vendor.js'] }, { dynamicImports: ['lazy.js'] }]) {
+    assert.throws(
+      () => inlineHTML({ ...source, 'app.js': { ...chunk, ...dependency } }),
+      /code splitting/,
+    );
+  }
+  for (const attr of ['async', 'defer', 'nomodule']) {
+    const html = '<script ' + attr + ' src="./app.js"></script>';
+    assert.throws(
+      () => inlineHTML({ 'index.html': entry(html), 'app.js': chunk }),
+      /synchronous/,
+    );
+  }
   assert.throws(
     () =>
       inlineHTML(
@@ -101,12 +110,23 @@ test('the Vite adapter emits a working second asset alongside ordinary HTML and 
     const app = await readFile(path.join(root, 'dist/index.inline.html'), 'utf8');
     assert.match(web, /src="\/assets\//);
     assert.match(web, /stylesheet/);
+    assert.doesNotMatch(web, /__RNWA_BOOT_ERROR__/);
     assert(!app.includes('src="/assets/') && !app.includes('stylesheet'));
     assert.match(app, /<style>main/);
     assert.match(app, /document.title/);
+    assert.match(app, /__RNWA_BOOT_ERROR__[\s\S]*document\.title/);
   } finally {
     await rm(root, { recursive: true, force: true });
   }
+});
+
+test('the decoded size budget counts emitted UTF-8 bytes at the exact boundary', async () => {
+  const { inlineHTML } = await import('../src/build/unplugin.mjs');
+  const source = '<main>주문 내역 🛍</main>';
+  const bytes = Buffer.byteLength(source, 'utf8');
+  const doc = { 'index.html': entry(source) };
+  assert.equal(inlineHTML(doc, { maxBytes: bytes }), source);
+  assert.throws(() => inlineHTML(doc, { maxBytes: bytes - 1 }), /maxBytes/);
 });
 
 test('explicitly allowed hero and font preloads survive without duplicate code downloads', async () => {
@@ -156,5 +176,38 @@ test('Brotli budget uses the configured server compression quality', async () =>
   }
   for (const quality of [-1, 0.9, 12]) {
     assert.throws(() => inlineHTML(doc, { brotliQuality: quality }), /brotliQuality/);
+  }
+});
+
+test('startup detection precedes the entry, includes its bytes in budgets and then detaches', async () => {
+  const { runInNewContext } = await import('node:vm');
+  const { inlineHTML } = await import('../src/build/unplugin.mjs');
+  const source =
+    '<!doctype html><link rel="modulepreload" href="/a.js"><script src="/a.js"></script><script>next()</script>';
+  const bundle = { 'index.html': entry(source), 'a.js': { ...chunk, code: 'start()' } };
+  const html = inlineHTML(bundle);
+  assert(html.startsWith('<!doctype html><script>'));
+  assert.equal(html.match(/__RNWA_BOOT_ERROR__/g)?.length, 1);
+  assert(html.indexOf('__RNWA_BOOT_ERROR__') < html.indexOf('start()'));
+  const plain = inlineHTML(bundle, { detectStartupErrors: false });
+  assert.equal(plain, '<!doctype html><script>start()</script><script>next()</script>');
+  assert.throws(() => inlineHTML(bundle, { maxBytes: Buffer.byteLength(plain) }), /maxBytes/);
+  assert.equal(bundle['index.html'].source, source);
+  const guard = html.match(/<script>([\s\S]+?)<\/script>/)![1]!;
+  for (const kind of ['error', 'unhandledrejection']) {
+    const events = new EventTarget();
+    const window: { __RNWA_BOOT_ERROR__?: boolean } = {};
+    runInNewContext(guard, {
+      window,
+      addEventListener: events.addEventListener.bind(events),
+      removeEventListener: events.removeEventListener.bind(events),
+      setTimeout: (fn: () => void) => fn(),
+    });
+    events.dispatchEvent(new Event(kind));
+    assert.equal(window.__RNWA_BOOT_ERROR__, true);
+    delete window.__RNWA_BOOT_ERROR__;
+    events.dispatchEvent(new Event('load'));
+    events.dispatchEvent(new Event(kind));
+    assert.equal(window.__RNWA_BOOT_ERROR__, undefined);
   }
 });

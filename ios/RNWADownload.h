@@ -4,6 +4,7 @@ typedef void (^RNWACompletion)(NSInteger status, NSDictionary<NSString *, NSStri
                                NSData *body, NSError *error);
 
 @interface RNWADownload : NSObject <NSURLSessionDataDelegate>
++ (BOOL)acceptsContentType:(NSString *)contentType;
 + (void)start:(NSURLRequest *)request
         limit:(NSUInteger)limit
       timeout:(NSTimeInterval)timeout

@@ -24,12 +24,22 @@ const native = createWebApp({
     report(event.type, event.type === 'error' ? String(event.error) : event),
 });
 const restored = native.extend({});
+let failures = 0;
+const failing = native.extend({
+  onEvent(event) {
+    if (event.type === 'error' && event.phase === 'display') failures++;
+    report(event.type === 'error' ? 'recovery' : event.type, event);
+  },
+});
 const url = origin + '/orders?item=42';
 const plain = origin + '/web';
+const rejected = origin + '/rejected';
 const steps = [
   [native, url + '#first', 'inline'],
   [restored, url + '#restored', 'inline'],
   [native, plain, 'web'],
+  [failing, origin + '/broken?item=42#retry', 'recovered'],
+  [failing.extend({}), rejected, 'recovered'],
 ];
 
 function App() {
@@ -38,6 +48,9 @@ function App() {
   useEffect(() => {
     async function start() {
       report('start', true);
+      const legacy = await native.preload(origin + '/legacy');
+      if (legacy.kind !== 'passthrough' || kv.size !== 0)
+        throw new Error('Expected browser handling for non-UTF-8 HTML');
       const ready = await native.preload(url);
       if (ready.kind !== 'inline') throw new Error('Expected inline preload');
       await native.flush();
@@ -56,12 +69,33 @@ function App() {
       if (step === 1) await native.preload(plain);
       if (step === 2) {
         if (kv.size !== 1) throw new Error('Ordinary HTML was stored');
-        report('passed', true);
+      }
+      if (step >= 3) {
+        await client.flush();
+        if (kv.size !== 1 || failures !== step - 2)
+          throw new Error('Expected one recovery per failed entry');
+        if (step === 3) {
+          await failing.preload(rejected);
+          await failing.flush();
+        } else report('passed', true);
       }
       next(step + 1);
     } else {
-      if (data.name !== name || data.url !== uri || data.base !== uri)
+      if (data.error) throw new Error(data.error);
+      if (
+        data.name !== name ||
+        data.url !== uri ||
+        data.base !== uri ||
+        data.origin !== origin
+      )
         throw new Error('Unexpected document URL, base or title');
+      if (
+        data.api.path !== '/api/probe' ||
+        data.api.marker !== null ||
+        data.allowed !== 'cross' ||
+        data.blocked !== true
+      )
+        throw new Error('Unexpected fetch origin or CORS result');
       ref.current.injectJavaScript(
         'window.ReactNativeWebView.postMessage(JSON.stringify({ref: true})); true;',
       );

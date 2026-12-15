@@ -1,122 +1,78 @@
 # react-native-webapp
 
-Preload a URL, then open it in your existing [React Native WebView](https://github.com/react-native-webview/react-native-webview). A compatible server can return a single HTML document with its JavaScript and CSS inline. The next visit can use native memory or a verified file in the app cache. HTML stays native from the network or disk to the WebView.
+Build a React screen into one HTML file, preload its URL, and open it in [React Native WebView](https://github.com/react-native-webview/react-native-webview). The browser and the app share one HTTPS URL. Your page keeps its origin, so relative links and `fetch('/api/orders')` work the same way in both.
 
-[Live calculator](https://webapp.jingjing2222.com/) · [Architecture](./docs/architecture.md) · [What to inline](./docs/budget.md) · [Device measurements](./test/field/README.md) · [한국어](./docs/ko.md) · [MIT](./LICENSE)
+[Documentation](./docs/README.md) · [API reference](./docs/api.md) · [Build guide](./docs/build.md) · [한국어](./docs/ko.md) · [Live demo](https://webapp.jingjing2222.com/) · [MIT](./LICENSE)
+
+## Open a screen
 
 ```tsx
 import WebView from 'react-native-webview';
 import { createWebApp } from 'react-native-webapp';
 
 const uri = 'https://shop.example/orders';
-const app = createWebApp({ origins: ['https://shop.example'] });
+const app = createWebApp({
+  origins: ['https://shop.example'],
+  shouldHandle: (url) => url === uri,
+});
 
-export const prepareOrders = () => app.preload(uri);
+export function prepareOrders() {
+  return app.preload(uri);
+}
 
 export function Orders() {
-  return <WebView source={{ uri }} nativeConfig={app.nativeConfig} />;
+  return <WebView<object> source={{ uri }} nativeConfig={app.nativeConfig} />;
 }
 ```
 
-Create the client outside render. Call `prepareOrders()` when navigation is likely. The screen works without this call and can mount before it finishes. Preloading downloads or restores a document without running its scripts. The WebView retains its normal ref, event handlers, injected JavaScript and navigation controls.
+Keep the client outside render. Call `prepareOrders()` when the user is likely to open the screen. Navigation can start immediately. A mount shares any pending preload. Without a preload, the screen resolves the same URL on demand.
 
-## Try the preview
+- **First visit.** The native client requests the URL with `WebApp-Format: inline-v1`. A matching response header selects the inline build. Ordinary public HTML is displayed once.
+- **Next visit.** The client checks native memory and the app's cache directory before the network. HTML stays native through download, verification, storage and display. No JS storage library is required.
+- **Startup failure.** By default the SDK retries the original URL once through the regular WebView, without the format header. The build plugin can also detect uncaught startup exceptions. [Recovery rules and exceptions](./docs/loading.md#startup-recovery)
 
-This branch contains a source preview. There is no npm release yet. With Node 24, run these commands in a checkout of the implementation branch.
+## Install the preview
+
+This is a source preview. The package has not been released on npm. Use Node 24 to build the tarball from the [source repository](https://github.com/jingjing2222/react-native-webapp).
 
 ```sh
+git clone https://github.com/jingjing2222/react-native-webapp.git
+cd react-native-webapp
 npm ci
-npm run check
 npm pack
 ```
 
-Install the resulting tarball and `react-native-webview` in your app, install iOS pods and rebuild the native app. See the [typed example](./example/App.tsx) for a working URL and pinned demo key. On WebView releases whose TypeScript definitions default the props generic to `undefined`, use `<WebView<object> ... />` in strict mode.
-
-The target is React Native's New Architecture on iOS 15.1+ and Android 8+ (API 26). The peer range starts at RN 0.81 and react-native-webview 13.16. The device tests used RN 0.89.0 and WebView 14.0.1. A native rebuild is required.
-
-## Native file cache
-
-The example above already persists eligible documents. Keep the same client for a memory hit. A new client or process can restore a document from the app cache directory. The OS can remove these files under storage pressure. An absent, invalid or expired entry requires a server round trip.
-
-Native code owns the bytes, SHA-256 digest, signature verification and WebView delivery. The SDK sends handles, request information and response metadata across the React Native boundary. If you explicitly supply a JavaScript `request` override, its response text passes through JS once.
-
-The file cache holds up to 64 MiB or 128 documents, with a separate 32 MiB memory budget. Only public, cacheable, marked HTML is eligible. See the [cache format and lifetime rules](./docs/architecture.md#storage-and-refresh).
-
-Call `await app.flush()` to wait for the client's outstanding file writes. Rendering can proceed while a write is in flight. Use `await app.invalidate(uri)` to remove the current client's entry and the corresponding file. Browser caching for secondary assets follows normal WebView rules.
-
-### Optional app index
-
-Omit `storage` for the shortest path. If an existing KV store controls your application's cache lifecycle, pass it as an optional index. Each key holds a 64-character digest. The HTML and metadata stay in a single native file. A missing index entry prevents reuse of that file by a new client. Use `invalidate` to delete the file as well. Both sync and async stores work.
-
-```ts
-import AsyncStorage from '@react-native-async-storage/async-storage';
-import { createWebApp } from 'react-native-webapp';
-
-const app = createWebApp({
-  origins: ['https://shop.example'],
-  namespace: 'shop-production-v1',
-  storage: AsyncStorage,
-  shouldHandle: (url) => url === 'https://shop.example/orders',
-});
-```
-
-```ts
-interface Storage {
-  getItem(key: string): string | null | undefined | PromiseLike<string | null | undefined>;
-  setItem(key: string, value: string): unknown;
-  removeItem(key: string): unknown;
-}
-```
-
-For MMKV, pass `storage: createMMKVStorage(mmkv)`. The adapter accepts both `remove` and `delete`. Storage reads and writes are method calls, so a store that uses `this` also works.
-
-## Extend a client
-
-```ts
-const orders = app.extend({
-  headers: { 'X-Channel': 'beta' },
-  namespace: 'shop-beta',
-  staleTimeMs: 30_000,
-  maxAgeMs: 3_600_000,
-  nativeConfig: {
-    props: { javaScriptEnabled: true },
-  },
-  onEvent(event) {
-    if (event.type === 'error') console.warn(event.phase, event.error);
-  },
-});
-```
-
-Use the same instance for `orders.preload(uri)` and `orders.nativeConfig`. Each extension has its own active requests and memory cache. It inherits options, merges headers and native props, and can replace callbacks, transport, storage or the host component. Supply an existing `nativeConfig` when creating or extending the client. A custom component must forward its ref to the native WebView host. [Options and lifecycle](./docs/architecture.md#options)
-
-## Serve one URL
-
-A regular GET returns your web page. The SDK sends `WebApp-Format: inline-v1`. A matching **response** header opts the document into validation and caching. Ordinary public HTML is displayed once. Only validated inline responses are eligible for persistent storage.
+In your React Native app, install the tarball and WebView, run your usual iOS pod install and rebuild the app.
 
 ```sh
-npm install -D unplugin parse5
+npm install /path/to/react-native-webapp-0.1.0.tgz react-native-webview
+cd ios && pod install
 ```
 
+Targets the New Architecture on Android 8+ and iOS 15.1+. Tested with React Native 0.89.0 and react-native-webview 14.0.1. See the [working example](./example/App.tsx) for a signed demo and forwarded ref.
+
+## Build the web app
+
+Install the same tarball in the web project alongside `unplugin` and `parse5`. Use a dedicated entry for the initial route. This Vite 8 configuration produces an ordinary web build and `dist/index.inline.html`.
+
 ```js
-// vite.config.mjs, Vite 8
+// vite.config.mjs
 import webApp from 'react-native-webapp/unplugin';
 
 export default {
-  plugins: [
-    webApp.vite({
-      maxBrotliBytes: 100_000,
-      brotliQuality: 6, // Match the server encoder.
-      allowRemoteAsset: (url, kind) => kind === 'image' && url.startsWith('/media/'),
-    }),
-  ],
-  build: { rolldownOptions: { output: { codeSplitting: false } } },
+  plugins: [webApp.vite({ maxBrotliBytes: 100_000, brotliQuality: 6 })],
+  build: {
+    modulePreload: false,
+    rolldownOptions: { output: { codeSplitting: false } },
+  },
 };
 ```
 
-The plugin leaves `index.html` and its assets intact and emits `index.inline.html`. It also accepts Rollup and Rolldown bundles that already contain an HTML asset. Allowlisted image and font preloads can start early. The plugin rejects unresolved script dependencies. Keep features that need their own chunk on a separate screen or supply a separate entry build. [Build and delivery](./docs/architecture.md#build-and-delivery)
+Include the runtime, first route and critical CSS. Keep personal data behind an API. Start with a compressed budget that fits your screen and test it on your network. [Build recipes](./docs/build.md) · [Measurements](./docs/budget.md)
+
+## Serve both builds at one URL
 
 ```ts
-// Node, using the Fetch API. Construct the handler once for each canonical URL.
 import { readFileSync } from 'node:fs';
 import { createWebAppRoute } from 'react-native-webapp/server';
 
@@ -124,11 +80,25 @@ export const serveOrders = createWebAppRoute({
   url: 'https://shop.example/orders',
   html: readFileSync('dist/index.html', 'utf8'),
   inlineHtml: readFileSync('dist/index.inline.html', 'utf8'),
-  privateKey: readFileSync(process.env.SIGNING_KEY_FILE!, 'utf8'),
 });
-// const response = serveOrders(request);
+// In your GET handler, return serveOrders(request).
 ```
 
-**Use public, credential-free GET routes that you control.** Pin a P-256 public key in the app for signed deployments and set `requireInline: true` if a missing marker must fail. With no key, HTTPS and the app sandbox are the trust boundary. Keep tokens, personalized data and login pages out of the document cache. The host remains responsible for authorization of its own bridge callbacks.
+Serve the ordinary build's JS and CSS at their emitted paths. The helper selects the response, sets `Vary` and handles conditional GETs. Use public, credential-free documents. For signed deployments, configure `privateKey` on the server and pin `publicKey` in the app. Use `requireInline: true` when the app must reject unsigned web fallback.
 
-[Run the demo and tests](./CONTRIBUTING.md) · [Platform limits](./docs/architecture.md#platform-limits)
+## Customize the loader
+
+```ts
+const beta = app.extend({
+  namespace: 'shop-beta',
+  headers: { 'X-Channel': 'beta' },
+  staleTimeMs: 30_000,
+  onEvent(event) {
+    if (event.type === 'error') console.warn(event.phase, event.error);
+  },
+});
+```
+
+Use the same client for `preload` and `nativeConfig`. The adapter preserves refs, navigation handlers, injected scripts and custom native props. File storage is automatic. The OS can reclaim these files. [Storage and refresh](./docs/architecture.md#storage-and-refresh) covers eviction and the optional digest index.
+
+[API reference](./docs/api.md) · [How loading works](./docs/loading.md) · [Host preparation experiment](./docs/premount.md) · [Contributing](./CONTRIBUTING.md)

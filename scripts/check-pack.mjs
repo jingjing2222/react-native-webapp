@@ -11,6 +11,8 @@ for (const required of [
   'ios/RNWebApp.mm',
   'ios/RNWADocumentFiles.m',
   'ios/RNWADocumentFiles.h',
+  'ios/RNWADocumentStore.m',
+  'ios/RNWADocumentStore.h',
   'android/src/main/java/com/reactnativewebapp/DocumentFiles.java',
   'ios/RNWADownload.m',
   'android/src/main/java/com/reactnativewebapp/RNWebAppPackage.java',

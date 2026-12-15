@@ -8,5 +8,8 @@ if [ "$(uname -s)" = Darwin ]; then
   xcrun clang -fobjc-arc -fmodules -Wall -Werror -framework Foundation -Iios \
     ios/RNWADocumentFiles.m test/files/DocumentFilesTest.m -o "$tmp/ios-test"
   "$tmp/ios-test" "$tmp/cache"
+  xcrun clang -fobjc-arc -fmodules -Wall -Werror -framework Foundation -Iios \
+    ios/RNWADocumentStore.m test/files/DocumentStoreTest.m -o "$tmp/store-test"
+  "$tmp/store-test"
   java -ea -cp "$tmp" com.reactnativewebapp.DocumentFilesTest "$tmp/cache" cross
 fi

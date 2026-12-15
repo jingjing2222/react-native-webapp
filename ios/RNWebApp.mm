@@ -1,4 +1,5 @@
 #import "RNWADocumentFiles.h"
+#import "RNWADocumentStore.h"
 #import "RNWADownload.h"
 #import <CommonCrypto/CommonDigest.h>
 #import <RNWebAppSpec/RNWebAppSpec.h>
@@ -28,7 +29,7 @@ static WKWebView *FindWebView(UIView *parent)
 @end
 
 @implementation RNWebApp {
-  NSCache<NSString *, NSDictionary *> *_documents;
+  RNWADocumentStore *_documents;
   dispatch_queue_t _worker;
   dispatch_queue_t _fileWorker;
   RNWADocumentFiles *_files;
@@ -43,9 +44,7 @@ RCT_EXPORT_MODULE(RNWebApp)
   if ((self = [super init])) {
     _files = [RNWADocumentFiles new];
     _fileWorker = dispatch_queue_create("com.reactnativewebapp.files", DISPATCH_QUEUE_SERIAL);
-    _documents = [NSCache new];
-    _documents.totalCostLimit = 32 * 1024 * 1024;
-    _documents.countLimit = 128;
+    _documents = [RNWADocumentStore new];
     _worker = dispatch_queue_create("com.reactnativewebapp.document", DISPATCH_QUEUE_SERIAL);
   }
   return self;
@@ -59,8 +58,8 @@ RCT_EXPORT_MODULE(RNWebApp)
   CC_SHA256(data.bytes, (CC_LONG)data.length, digest);
   NSMutableString *hex = [NSMutableString stringWithCapacity:64];
   for (unsigned char byte : digest) [hex appendFormat:@"%02x", byte];
-  NSString *token = NSUUID.UUID.UUIDString;
-  [_documents setObject:@{@"url": url, @"body": data} forKey:token cost:data.length];
+  NSString *token = [_documents insertBody:data url:url];
+  if (!token) return nil;
   return @{@"id": token, @"sha256": hex, @"size": @(data.length)};
 }
 
@@ -104,7 +103,7 @@ RCT_EXPORT_MODULE(RNWebApp)
 
 - (NSNumber *)contains:(NSString *)token
 {
-  return @([_documents objectForKey:token] != nil);
+  return @([_documents document:token] != nil);
 }
 
 - (void)restoreDocument:(NSString *)key url:(NSString *)url maxBytes:(double)maxBytes
@@ -131,7 +130,7 @@ RCT_EXPORT_MODULE(RNWebApp)
 - (void)persistDocument:(NSString *)key id:(NSString *)token metadata:(NSString *)metadata
                 resolve:(RCTPromiseResolveBlock)resolve reject:(RCTPromiseRejectBlock)reject
 {
-  NSData *body = [_documents objectForKey:token][@"body"];
+  NSData *body = [_documents document:token][@"body"];
   if (!body) {
     reject(@"RNWA_DOCUMENT", @"Document evicted before persistence", nil);
     return;
@@ -178,7 +177,7 @@ RCT_EXPORT_MODULE(RNWebApp)
 - (void)display:(double)tag id:(NSString *)token url:(NSString *)url headers:(NSString *)headers
         resolve:(RCTPromiseResolveBlock)resolve reject:(RCTPromiseRejectBlock)reject
 {
-  NSDictionary *document = [_documents objectForKey:token];
+  NSDictionary *document = [_documents document:token];
   if (![document[@"url"] isEqualToString:[url componentsSeparatedByString:@"#"].firstObject]) {
     reject(@"RNWA_DOCUMENT", @"Missing document or mismatched URL", nil);
     return;

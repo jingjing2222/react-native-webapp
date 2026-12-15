@@ -1,0 +1,28 @@
+services:
+  server:
+    image: ${WEBAPP_IMAGE:?Set an immutable image reference}
+    restart: unless-stopped
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: [no-new-privileges:true]
+    mem_limit: 128m
+    pids_limit: 64
+    networks:
+      edge:
+        aliases: [rnwebapp-server]
+    healthcheck:
+      test:
+        [
+          'CMD',
+          'node',
+          '-e',
+          "fetch('http://127.0.0.1:8080/healthz').then(r=>process.exit(r.ok?0:1)).catch(()=>process.exit(1))",
+        ]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 5s
+networks:
+  edge:
+    name: ${WEBAPP_NETWORK:-komodo-edge}
+    external: true

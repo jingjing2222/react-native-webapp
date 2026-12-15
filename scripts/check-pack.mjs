@@ -1,0 +1,33 @@
+import assert from 'node:assert/strict';
+import { execFileSync } from 'node:child_process';
+
+const output = execFileSync('npm', ['pack', '--dry-run', '--json', '--ignore-scripts'], {
+  encoding: 'utf8',
+});
+const [info] = JSON.parse(output);
+const files = info.files.map((file) => file.path);
+for (const required of [
+  'RNWebApp.podspec',
+  'ios/RNWebApp.mm',
+  'ios/RNWADownload.m',
+  'android/src/main/java/com/reactnativewebapp/RNWebAppPackage.java',
+  'android/build.gradle',
+  'src/specs/NativeWebApp.ts',
+  'dist/index.js',
+  'dist/index.d.ts',
+  'dist/build/server.js',
+  'dist/build/unplugin.mjs',
+  'LICENSE',
+  'README.md',
+])
+  assert(files.includes(required), `Missing ${required}`);
+for (const file of files) {
+  assert(
+    !/(?:^|\/)(?:\.env|\.sandbox|node_modules|local\.properties|\.git)|\.(?:key|pem|crt|jks|keystore|tgz)$/i.test(
+      file,
+    ),
+    file,
+  );
+  assert(!/^(?:demo|test|ops|example)\//.test(file), file);
+}
+console.log(`${info.name}@${info.version}: ${files.length} files, ${info.size} bytes packed`);

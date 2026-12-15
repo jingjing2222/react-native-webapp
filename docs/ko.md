@@ -1,0 +1,49 @@
+# react-native-webapp 사용법
+
+하나의 URL을 브라우저와 React Native에서 함께 사용합니다. 서버가 일반 HTML을 보내면 그 응답을 WebView에 표시합니다. 규약에 맞는 인라인 HTML을 보내면 검증한 뒤 메모리와 선택한 저장소에 보관합니다.
+
+```tsx
+import WebView from 'react-native-webview';
+import AsyncStorage from '@react-native-async-storage/async-storage';
+import { createWebApp } from 'react-native-webapp';
+
+const uri = 'https://shop.example/orders';
+const app = createWebApp({
+  origins: ['https://shop.example'],
+  storage: AsyncStorage,
+  shouldHandle: (url) => url === uri,
+});
+
+export const prepare = () => app.preload(uri);
+
+export function Orders() {
+  return <WebView<object> source={{ uri }} nativeConfig={app.nativeConfig} />;
+}
+```
+
+클라이언트는 컴포넌트 바깥에서 한 번 만듭니다. 화면 이동이 예상되는 시점에 `prepare()`를 호출합니다. 바로 화면을 열어도 같은 요청을 이어 씁니다. 미리 받는 동안 웹 스크립트는 실행하지 않습니다. [설치 안내](../README.md#try-the-preview)와 [공개 데모 연결 예제](../example/App.tsx)를 참고하세요.
+
+## 요청과 응답
+
+1. 등록한 HTTPS 출처의 공개 문서 GET에만 `WebApp-Format: inline-v1`을 붙입니다.
+2. 응답 헤더에 표식이 없으면 일반 HTML을 표시합니다. 미리 받은 일반 응답은 캐시 정책이 허용할 때만 짧게 보관하고 한 번 전달합니다.
+3. 인라인 표식이 일치하면 서명과 추가 정책을 확인하고 원래 URL로 표시합니다. 저장이 끝날 때까지 화면 표시를 기다리지 않습니다.
+4. 다음 방문은 로컬 문서를 우선합니다. 재검증이 필요한 경우 같은 URL에 ETag를 보내고, 이미 실행 중인 문서는 그대로 둡니다.
+
+저장소를 생략하면 네이티브 메모리만 사용합니다. 문자열 `getItem`, `setItem`, `removeItem`을 동기 또는 비동기로 구현한 저장소를 넘길 수 있습니다. MMKV는 `createMMKVStorage(mmkv)`를 사용합니다. JS 저장소에 쓰거나 복원할 때만 본문이 JS를 거칩니다. 사용자 정의 네트워크 함수도 본문을 JS에서 처리합니다.
+
+캐시 키에는 네임스페이스, 출처, 경로, 쿼리와 표현을 결정하는 요청 헤더가 들어갑니다. 프래그먼트는 라우터에만 전달합니다. 계정·채널이 달라지면 다른 네임스페이스와 클라이언트를 사용하세요. 계정 전환 시 기존 값 삭제는 호스트가 관리합니다.
+
+## 첫 화면에 넣을 범위
+
+예제의 React 화면은 Brotli 압축 후 약 60KB입니다. 첫 목표는 압축 후 전체 100KB 이내로 잡고, 첫 화면에 쓰는 JS·CSS와 작은 SVG를 포함합니다. 큰 사진, 폰트, 다른 화면 코드와 개인화 데이터는 별도로 전달합니다. 결제·잔액처럼 최신성이 중요한 값은 API 응답을 기다리는 동안 로딩 상태로 표시합니다.
+
+`webApp.vite({ maxBrotliBytes: 100_000 })`로 예산을 적용합니다. `allowRemoteAsset`으로 별도 요청을 허용할 이미지나 CSS 리소스를 정할 수 있습니다. [실측과 전송 비용 추정](./budget.md)에서 기기 조건과 계산식을 확인할 수 있습니다.
+
+## 운영할 때
+
+- 화면별로 `app.extend({ ... })`를 만들고 해당 인스턴스의 `preload`와 `nativeConfig`를 함께 사용하세요. 기존 컴포넌트와 네이티브 props, 요청 헤더, 검증 함수를 교체할 수 있습니다.
+- 공개키를 고정하면 서버 응답과 KV에서 복원한 HTML의 서명을 검사합니다. 반드시 서명된 인라인 화면만 허용할 때는 `requireInline: true`도 켭니다. 개인키는 배포 환경에만 둡니다.
+- CDN에서 두 HTML이 섞이거나 분석 스크립트가 삽입되지 않게 설정합니다. 서명 후 본문이 변경되면 로더가 거부합니다.
+- 로그인, 쿠키 의존 화면, 리다이렉트와 민감한 URL은 `shouldHandle`로 제외합니다. WebView 내부의 fetch는 웹의 동일 출처 정책을 따릅니다.
+- 이번 버전에는 실행 실패 시 이전 릴리스로 자동 복구하는 기능이 없습니다. [상세 설계와 제약](./architecture.md)을 확인하세요.

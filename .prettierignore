@@ -1,0 +1,7 @@
+dist
+package-lock.json
+.sandbox
+node_modules
+
+# Keep the measured fixture byte-for-byte reproducible.
+demo/index.html

@@ -1,0 +1,104 @@
+{
+  "name": "react-native-webapp",
+  "version": "0.1.0",
+  "description": "Preload URL-based web apps in react-native-webview and persist verified inline HTML with your own storage.",
+  "license": "MIT",
+  "author": "jingjing2222",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/jingjing2222/react-native-webapp.git"
+  },
+  "homepage": "https://github.com/jingjing2222/react-native-webapp#readme",
+  "bugs": "https://github.com/jingjing2222/react-native-webapp/issues",
+  "keywords": [
+    "react-native",
+    "react-native-webview",
+    "ios",
+    "android",
+    "preload",
+    "webview",
+    "unplugin"
+  ],
+  "main": "./dist/index.js",
+  "types": "./dist/index.d.ts",
+  "react-native": "./src/index.ts",
+  "exports": {
+    ".": {
+      "types": "./dist/index.d.ts",
+      "react-native": "./src/index.ts",
+      "default": "./dist/index.js"
+    },
+    "./server": {
+      "types": "./dist/build/server.d.ts",
+      "default": "./dist/build/server.js"
+    },
+    "./unplugin": {
+      "types": "./dist/build/unplugin.d.mts",
+      "default": "./dist/build/unplugin.mjs"
+    },
+    "./package.json": "./package.json"
+  },
+  "files": [
+    "src",
+    "dist",
+    "android/build.gradle",
+    "android/src/main",
+    "ios",
+    "RNWebApp.podspec",
+    "docs"
+  ],
+  "scripts": {
+    "build": "tsc -p tsconfig.build.json",
+    "typecheck": "tsc --noEmit",
+    "test": "tsx --test test/*.test.ts",
+    "format": "prettier --write .",
+    "check": "prettier --check . && npm run typecheck && npm run build && npm test",
+    "prepare": "npm run build",
+    "build:demo": "npm run build && vite build demo",
+    "analyze": "node scripts/analyze.mjs",
+    "check:pack": "node scripts/check-pack.mjs"
+  },
+  "peerDependencies": {
+    "parse5": "^7.3.0 || ^8.0.0",
+    "react": ">=19",
+    "react-native": ">=0.81",
+    "react-native-webview": ">=13.16.0 <15",
+    "unplugin": ">=2 <4"
+  },
+  "peerDependenciesMeta": {
+    "unplugin": {
+      "optional": true
+    },
+    "parse5": {
+      "optional": true
+    }
+  },
+  "devDependencies": {
+    "@types/node": "^24.19.5",
+    "@types/react": "^19.3.4",
+    "@types/react-dom": "^19.3.0",
+    "@types/react-test-renderer": "^19.1.0",
+    "parse5": "^7.3.0",
+    "prettier": "^3.10.3",
+    "react": "19.3.1",
+    "react-dom": "^19.3.1",
+    "react-native": "0.89.0",
+    "react-native-webview": "14.0.1",
+    "react-test-renderer": "19.3.1",
+    "tsx": "^4.21.0",
+    "typescript": "^5.9.3",
+    "unplugin": "^3.7.0",
+    "vite": "^8.4.3"
+  },
+  "codegenConfig": {
+    "name": "RNWebAppSpec",
+    "type": "modules",
+    "jsSrcsDir": "./src/specs",
+    "android": {
+      "javaPackageName": "com.reactnativewebapp"
+    }
+  },
+  "dependencies": {
+    "react-native-url-polyfill": "^4.0.0"
+  }
+}

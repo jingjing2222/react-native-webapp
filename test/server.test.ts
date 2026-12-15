@@ -1,0 +1,97 @@
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import { generateKeyPairSync, createHash } from 'node:crypto';
+import { createWebAppRoute } from '../src/build/server';
+import { createLoader } from '../src/core/loader';
+import { defaults, fakeRuntime, Store, url } from './runtime';
+
+const { privateKey, publicKey } = generateKeyPairSync('ec', { namedCurve: 'prime256v1' });
+const pinned = publicKey
+  .export({ format: 'der', type: 'spki' })
+  .subarray(-65)
+  .toString('base64');
+const opts = {
+  html: '<link href="/style.css">',
+  inlineHtml: '<style>body{color:red}</style>',
+  url,
+  privateKey,
+};
+const requestHeaders = { 'WebApp-Format': 'inline-v1' };
+const route = createWebAppRoute(opts);
+
+test('the same URL selects two independent representations and valid 304s', async () => {
+  const web = route(new Request(url));
+  const app = route(new Request(url, { headers: requestHeaders }));
+  assert.equal(await web.text(), opts.html);
+  assert.equal(await app.text(), opts.inlineHtml);
+  assert.equal(web.headers.has('webapp-format'), false);
+  assert.equal(web.headers.has('webapp-signature'), false);
+  assert.equal(app.headers.get('webapp-format'), 'inline-v1');
+  assert.notEqual(web.headers.get('etag'), app.headers.get('etag'));
+  const same = route(
+    new Request(url, {
+      headers: { ...requestHeaders, 'If-None-Match': app.headers.get('etag')! },
+    }),
+  );
+  assert.equal(same.status, 304);
+  assert.equal(await same.text(), '');
+  for (const reply of [web, app, same]) {
+    assert.equal(reply.headers.get('vary'), 'WebApp-Format, Accept-Encoding');
+    assert.match(reply.headers.get('cache-control')!, /no-transform/);
+  }
+  assert.equal(
+    route(
+      new Request(url, {
+        headers: { ...requestHeaders, 'If-None-Match': web.headers.get('etag')! },
+      }),
+    ).status,
+    200,
+  );
+  assert.equal(route(new Request(url, { method: 'POST' })).status, 405);
+  assert.equal(route(new Request(url + '&unexpected=1')).status, 404);
+});
+
+async function serverResponse() {
+  const response = route(new Request(url, { headers: requestHeaders }));
+  return {
+    status: response.status,
+    headers: Object.fromEntries(response.headers),
+    html: await response.text(),
+  };
+}
+
+test('the release key binds the origin, path, query, digest and replayed policy headers', async () => {
+  const { runtime } = fakeRuntime();
+  const response = await serverResponse();
+  const client = (request: typeof response) =>
+    createLoader({ ...defaults, publicKey: pinned, request: () => request }, runtime, URL);
+  assert.equal((await client(response).preload(url + '#ok')).kind, 'inline');
+  await assert.rejects(client(response).preload(url + 'extra'), /signature/);
+  await assert.rejects(client({ ...response, html: 'tampered' }).preload(url), /signature/);
+  await assert.rejects(
+    client({
+      ...response,
+      headers: { ...response.headers, 'content-security-policy': 'default-src *' },
+    }).preload(url),
+    /signature/,
+  );
+});
+
+test('recomputing a KV digest cannot bypass a pinned key', async () => {
+  const { runtime, requests } = fakeRuntime(serverResponse);
+  const storage = new Store();
+  const make = () => createLoader({ ...defaults, storage, publicKey: pinned }, runtime, URL);
+  const first = make();
+  await first.preload(url);
+  await first.flush();
+  const [key, old] = [...storage.data][0]!;
+  const value = JSON.parse(old);
+  value.html = 'replacement';
+  value.sha256 = createHash('sha256').update(value.html).digest('hex');
+  storage.setItem(key, JSON.stringify(value));
+  const second = make();
+  assert.equal((await second.preload(url)).source, 'network');
+  await second.flush();
+  assert.equal(requests.length, 2);
+  assert.equal(JSON.parse(storage.getItem(key)!).html, opts.inlineHtml);
+});

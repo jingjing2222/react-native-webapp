@@ -1,0 +1,181 @@
+#import "RNWADownload.h"
+#import <CommonCrypto/CommonDigest.h>
+#import <RNWebAppSpec/RNWebAppSpec.h>
+#import <Security/Security.h>
+#import <WebKit/WebKit.h>
+
+static const NSUInteger MaxBytes = 16 * 1024 * 1024;
+
+static NSDictionary *Fields(NSString *json)
+{
+  NSData *data = [json dataUsingEncoding:NSUTF8StringEncoding];
+  id value = [NSJSONSerialization JSONObjectWithData:data options:0 error:nil];
+  return [value isKindOfClass:NSDictionary.class] ? value : nil;
+}
+
+static WKWebView *FindWebView(UIView *parent)
+{
+  if ([parent isKindOfClass:WKWebView.class]) return (WKWebView *)parent;
+  for (UIView *child in parent.subviews) {
+    WKWebView *web = FindWebView(child);
+    if (web) return web;
+  }
+  return nil;
+}
+
+@interface RNWebApp : NSObject <NativeWebAppSpec>
+@end
+
+@implementation RNWebApp {
+  NSCache<NSString *, NSDictionary *> *_documents;
+  dispatch_queue_t _worker;
+}
+RCT_EXPORT_MODULE(RNWebApp)
+@synthesize viewRegistry_DEPRECATED = _viewRegistry_DEPRECATED;
+
++ (BOOL)requiresMainQueueSetup { return NO; }
+
+- (instancetype)init
+{
+  if ((self = [super init])) {
+    _documents = [NSCache new];
+    _documents.totalCostLimit = 32 * 1024 * 1024;
+    _documents.countLimit = 128;
+    _worker = dispatch_queue_create("com.reactnativewebapp.document", DISPATCH_QUEUE_SERIAL);
+  }
+  return self;
+}
+
+- (NSDictionary *)store:(NSData *)data url:(NSString *)url limit:(NSUInteger)limit
+{
+  if (data.length == 0 || data.length > MIN(limit, MaxBytes) ||
+      ![[NSString alloc] initWithData:data encoding:NSUTF8StringEncoding]) return nil;
+  unsigned char digest[CC_SHA256_DIGEST_LENGTH];
+  CC_SHA256(data.bytes, (CC_LONG)data.length, digest);
+  NSMutableString *hex = [NSMutableString stringWithCapacity:64];
+  for (unsigned char byte : digest) [hex appendFormat:@"%02x", byte];
+  NSString *token = NSUUID.UUID.UUIDString;
+  [_documents setObject:@{@"url": url, @"body": data} forKey:token cost:data.length];
+  return @{@"id": token, @"sha256": hex, @"size": @(data.length)};
+}
+
+- (void)download:(NSString *)url headers:(NSString *)headers timeoutMs:(double)timeoutMs
+        maxBytes:(double)maxBytes resolve:(RCTPromiseResolveBlock)resolve reject:(RCTPromiseRejectBlock)reject
+{
+  NSURL *target = [NSURL URLWithString:url];
+  if (![target.scheme.lowercaseString isEqualToString:@"https"] || !target.host || target.user || target.password) {
+    reject(@"RNWA_URL", @"Expected a public HTTPS URL", nil);
+    return;
+  }
+  NSMutableURLRequest *request = [NSMutableURLRequest requestWithURL:target];
+  request.allHTTPHeaderFields = Fields(headers);
+  NSUInteger limit = MIN((NSUInteger)maxBytes, MaxBytes);
+  [RNWADownload start:request limit:limit timeout:timeoutMs / 1000
+           completion:^(NSInteger status, NSDictionary *fields, NSData *data, NSError *error) {
+    if (error) {
+      reject(@"RNWA_DOWNLOAD", error.localizedDescription, error);
+      return;
+    }
+    NSDictionary *ref = data.length ? [self store:data url:url limit:limit] : nil;
+    if (data.length && !ref) {
+      reject(@"RNWA_DOCUMENT", @"Expected valid UTF-8 HTML", nil);
+      return;
+    }
+    NSData *json = [NSJSONSerialization dataWithJSONObject:fields options:0 error:nil];
+    NSString *metadata = [[NSString alloc] initWithData:json encoding:NSUTF8StringEncoding];
+    resolve(@{@"status": @(status), @"headers": metadata, @"document": ref ?: NSNull.null});
+  }];
+}
+
+- (void)importHTML:(NSString *)url html:(NSString *)html maxBytes:(double)maxBytes
+           resolve:(RCTPromiseResolveBlock)resolve reject:(RCTPromiseRejectBlock)reject
+{
+  dispatch_async(_worker, ^{
+    NSDictionary *ref = [self store:[html dataUsingEncoding:NSUTF8StringEncoding] url:url limit:(NSUInteger)maxBytes];
+    if (ref) resolve(ref);
+    else reject(@"RNWA_DOCUMENT", @"Empty, invalid or oversized HTML", nil);
+  });
+}
+
+- (NSNumber *)contains:(NSString *)token
+{
+  return @([_documents objectForKey:token] != nil);
+}
+
+- (void)readHTML:(NSString *)token resolve:(RCTPromiseResolveBlock)resolve reject:(RCTPromiseRejectBlock)reject
+{
+  dispatch_async(_worker, ^{
+    NSData *body = [self->_documents objectForKey:token][@"body"];
+    if (!body) {
+      reject(@"RNWA_DOCUMENT", @"Document evicted", nil);
+      return;
+    }
+    resolve([[NSString alloc] initWithData:body encoding:NSUTF8StringEncoding]);
+  });
+}
+
+- (void)verifySignature:(NSString *)key payload:(NSString *)payload signature:(NSString *)signature
+                resolve:(RCTPromiseResolveBlock)resolve reject:(RCTPromiseRejectBlock)reject
+{
+  dispatch_async(_worker, ^{
+    NSData *point = [[NSData alloc] initWithBase64EncodedString:key options:0];
+    NSData *sig = [[NSData alloc] initWithBase64EncodedString:signature options:0];
+    if (point.length != 65 || !sig.length) {
+      resolve(@NO);
+      return;
+    }
+    NSDictionary *attributes = @{(__bridge id)kSecAttrKeyType: (__bridge id)kSecAttrKeyTypeECSECPrimeRandom,
+                                 (__bridge id)kSecAttrKeyClass: (__bridge id)kSecAttrKeyClassPublic,
+                                 (__bridge id)kSecAttrKeySizeInBits: @256};
+    SecKeyRef publicKey = SecKeyCreateWithData((__bridge CFDataRef)point, (__bridge CFDictionaryRef)attributes, NULL);
+    NSData *message = [payload dataUsingEncoding:NSUTF8StringEncoding];
+    BOOL valid = publicKey && SecKeyVerifySignature(publicKey, kSecKeyAlgorithmECDSASignatureMessageX962SHA256,
+                             (__bridge CFDataRef)message, (__bridge CFDataRef)sig, NULL);
+    if (publicKey) CFRelease(publicKey);
+    resolve(@(valid));
+  });
+}
+
+- (void)display:(double)tag id:(NSString *)token url:(NSString *)url headers:(NSString *)headers
+        resolve:(RCTPromiseResolveBlock)resolve reject:(RCTPromiseRejectBlock)reject
+{
+  NSDictionary *document = [_documents objectForKey:token];
+  if (![document[@"url"] isEqualToString:[url componentsSeparatedByString:@"#"].firstObject]) {
+    reject(@"RNWA_DOCUMENT", @"Missing document or mismatched URL", nil);
+    return;
+  }
+  NSURL *target = [NSURL URLWithString:url];
+  NSHTTPURLResponse *response = [[NSHTTPURLResponse alloc] initWithURL:target statusCode:200
+                                                          HTTPVersion:@"HTTP/1.1" headerFields:Fields(headers)];
+  dispatch_async(dispatch_get_main_queue(), ^{
+    [self load:@(tag) response:response data:document[@"body"] attempts:60 resolve:resolve reject:reject];
+  });
+}
+
+- (void)load:(NSNumber *)tag response:(NSHTTPURLResponse *)response data:(NSData *)data
+    attempts:(NSInteger)attempts resolve:(RCTPromiseResolveBlock)resolve reject:(RCTPromiseRejectBlock)reject
+{
+  // The host creates WKWebView in didMoveToWindow. A preloaded document can
+  // arrive before Fabric commits the corresponding mount transaction.
+  UIView *host = [_viewRegistry_DEPRECATED viewForReactTag:tag];
+  WKWebView *view = FindWebView(host);
+  if (!view && attempts > 0) {
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, 16 * NSEC_PER_MSEC), dispatch_get_main_queue(), ^{
+      [self load:tag response:response data:data attempts:attempts - 1 resolve:resolve reject:reject];
+    });
+    return;
+  }
+  if (!view || ![view loadSimulatedRequest:[NSURLRequest requestWithURL:response.URL]
+                                 response:response responseData:data]) {
+    reject(@"RNWA_DISPLAY", @"Cannot display the document in the mounted WKWebView", nil);
+    return;
+  }
+  resolve(nil);
+}
+
+- (std::shared_ptr<facebook::react::TurboModule>)getTurboModule:
+    (const facebook::react::ObjCTurboModule::InitParams &)params
+{
+  return std::make_shared<facebook::react::NativeWebAppSpecJSI>(params);
+}
+@end

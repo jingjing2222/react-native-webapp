@@ -1,6 +1,6 @@
 #import "RNWADocumentFiles.h"
 #import "RNWADocumentStore.h"
-#import "RNWADownload.h"
+#import "RNWAPreloader+Internal.h"
 #import <CommonCrypto/CommonDigest.h>
 #import <RNWebAppSpec/RNWebAppSpec.h>
 #import <Security/Security.h>
@@ -66,29 +66,72 @@ RCT_EXPORT_MODULE(RNWebApp)
 - (void)download:(NSString *)url headers:(NSString *)headers timeoutMs:(double)timeoutMs
         maxBytes:(double)maxBytes resolve:(RCTPromiseResolveBlock)resolve reject:(RCTPromiseRejectBlock)reject
 {
+  [self startDownload:url headers:headers timeoutMs:timeoutMs maxBytes:maxBytes cacheNamespace:@"default"
+                token:@"" background:NO acceptPreload:NO resolve:resolve reject:reject];
+}
+
+- (void)startDownload:(NSString *)url headers:(NSString *)headers timeoutMs:(double)timeoutMs
+             maxBytes:(double)maxBytes cacheNamespace:(NSString *)name token:(NSString *)token
+           background:(BOOL)background acceptPreload:(BOOL)acceptPreload
+              resolve:(RCTPromiseResolveBlock)resolve reject:(RCTPromiseRejectBlock)reject
+{
   NSURL *target = [NSURL URLWithString:url];
   if (![target.scheme.lowercaseString isEqualToString:@"https"] || !target.host || target.user || target.password) {
     reject(@"RNWA_URL", @"Expected a public HTTPS URL", nil);
     return;
   }
-  NSMutableURLRequest *request = [NSMutableURLRequest requestWithURL:target];
-  request.allHTTPHeaderFields = Fields(headers);
   NSUInteger limit = MIN((NSUInteger)maxBytes, MaxBytes);
-  [RNWADownload start:request limit:limit timeout:timeoutMs / 1000
-           completion:^(NSInteger status, NSDictionary *fields, NSData *data, NSError *error) {
+  [RNWAPreloader loadURL:url namespace:name headers:Fields(headers) owner:self token:token
+               timeoutMs:(NSUInteger)timeoutMs limit:limit background:background acceptPreload:acceptPreload
+              completion:^(NSInteger status, NSDictionary *fields, NSData *data, NSError *error,
+                           BOOL preloaded, int64_t receivedAt) {
     if (error) {
       reject(@"RNWA_DOWNLOAD", error.localizedDescription, error);
       return;
     }
-    NSDictionary *ref = data.length ? [self store:data url:url limit:limit] : nil;
-    if (data.length && !ref) {
-      reject(@"RNWA_DOCUMENT", @"Expected valid UTF-8 HTML", nil);
-      return;
-    }
-    NSData *json = [NSJSONSerialization dataWithJSONObject:fields options:0 error:nil];
-    NSString *metadata = [[NSString alloc] initWithData:json encoding:NSUTF8StringEncoding];
-    resolve(@{@"status": @(status), @"headers": metadata, @"document": ref ?: NSNull.null});
+    dispatch_async(self->_worker, ^{
+      NSDictionary *ref = data.length ? [self store:data url:url limit:limit] : nil;
+      if (data.length && !ref) {
+        reject(@"RNWA_DOCUMENT", @"Expected valid UTF-8 HTML within maxBytes", nil);
+        return;
+      }
+      NSData *json = [NSJSONSerialization dataWithJSONObject:fields options:0 error:nil];
+      NSString *metadata = [[NSString alloc] initWithData:json encoding:NSUTF8StringEncoding];
+      resolve(@{@"status": @(status), @"headers": metadata, @"document": ref ?: NSNull.null,
+                @"preloaded": @(preloaded), @"receivedAt": @(receivedAt)});
+    });
   }];
+}
+
+- (void)promoteDownload:(NSString *)token
+{
+  [RNWAPreloader promote:token owner:self];
+}
+
+- (void)cancelDownload:(NSString *)token
+{
+  [RNWAPreloader cancel:token owner:self];
+}
+
+- (NSNumber *)reconcilePreload:(NSString *)url headers:(NSString *)headers cacheNamespace:(NSString *)name
+                      storedAt:(double)storedAt documentId:(NSString *)token responseHeaders:(NSString *)fields
+                     expiresAt:(double)expiresAt
+{
+  NSDictionary *document = token.length ? [_documents document:token] : nil;
+  NSData *body = [document[@"url"] isEqualToString:url] ? document[@"body"] : nil;
+  return @([RNWAPreloader reconcile:url namespace:name headers:Fields(headers) storedAt:(int64_t)storedAt
+                                 body:body fields:body ? Fields(fields) : nil expiresAt:(int64_t)expiresAt]);
+}
+
+- (void)discardPreload:(NSString *)url headers:(NSString *)headers cacheNamespace:(NSString *)name
+               resolve:(RCTPromiseResolveBlock)resolve reject:(RCTPromiseRejectBlock)reject
+{
+  resolve(@([RNWAPreloader discard:url namespace:name headers:Fields(headers)]));
+}
+
+- (void)invalidate
+{
+  [RNWAPreloader cancel:nil owner:self];
 }
 
 - (void)importHTML:(NSString *)url html:(NSString *)html maxBytes:(double)maxBytes

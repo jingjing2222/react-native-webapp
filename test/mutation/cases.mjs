@@ -10,8 +10,85 @@ const storage = 'src/core/storage.ts';
 const android = 'android/src/main/java/com/reactnativewebapp/DocumentFiles.java';
 const apple = 'ios/RNWADocumentFiles.m';
 const memory = 'ios/RNWADocumentStore.m';
+const queue = 'android/src/main/java/com/reactnativewebapp/DownloadQueue.java';
+const preloader = 'ios/RNWAPreloader.m';
 
 export const cases = [
+  [
+    loader,
+    'Hide a verified file preload from the native singleton',
+    "offer ? entry.document.id : ''",
+    "''",
+  ],
+  [loader, 'Ignore a newer native result on a warm screen', 'shared === 2', 'false'],
+  [
+    queue,
+    'Ignore a newer Android handoff',
+    'if (current.receivedAt > storedAt) return 2;',
+    'if (current.receivedAt > storedAt) return 0;',
+  ],
+  [
+    preloader,
+    'Renew HTTP age on an Apple file preload',
+    'body:body receivedAt:storedAt expiresAt:expiresAt',
+    'body:body receivedAt:Now() expiresAt:expiresAt',
+  ],
+  [
+    loader,
+    'Leave a queued preload behind a background request on mount',
+    'slot.transfer?.promote();',
+    '',
+  ],
+  [
+    loader,
+    'Cancel the transport after the screen has taken ownership',
+    '!slot?.pending || !slot.preloading',
+    '!slot?.pending',
+  ],
+  [
+    loader,
+    'Refresh a ready response lifetime on handoff',
+    'storedAt: reply.receivedAt || Date.now()',
+    'storedAt: Date.now()',
+  ],
+  [
+    loader,
+    'Reuse a native handoff past its HTTP freshness limit',
+    'age >= lifetime(reply.headers, target, max, time)',
+    'false',
+  ],
+  [loader, 'Do not report native preloads', 'result.nativePreload === true', 'false'],
+  [
+    queue,
+    'Let three background downloads occupy all Android transfers',
+    'background >= 2',
+    'background >= 3',
+  ],
+  [
+    queue,
+    'Restart a preloaded Android GET for the second RN client',
+    'if (!acceptPreload && job != null)',
+    'if (job != null && !job.subscribers.isEmpty())',
+  ],
+  [
+    queue,
+    'Cancel a shared Android request while another client still needs it',
+    'job.nativeInterest || !job.subscribers.isEmpty()',
+    'job.nativeInterest',
+  ],
+  [preloader, 'Ignore the Apple preload namespace', '[_name isEqualToString:name]', 'YES'],
+  [
+    preloader,
+    'Stop a shared Apple download when the native caller cancels',
+    'job.nativeInterest || job.subscribers.count',
+    'job.nativeInterest',
+  ],
+  [
+    preloader,
+    'Drop a completed inline response after the first Apple handoff',
+    'if (!job.fields[@"webapp-format"])',
+    'if (YES)',
+  ],
   [
     build,
     'Vite drops the startup guard',
@@ -279,7 +356,7 @@ export const cases = [
     'delete slot.entry;',
   ],
   [
-    loader,
+    'src/core/transport.ts',
     'Import unsupported HTML before inspecting the custom response',
     ' && isHTML(fields)',
     '',

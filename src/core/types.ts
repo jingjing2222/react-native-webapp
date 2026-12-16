@@ -85,9 +85,35 @@ export interface NativeReply {
   status: number;
   headers: string;
   document: DocumentRef | null;
+  /** Wall time of a completed native handoff, or zero for a live request. */
+  receivedAt?: number;
+  preloaded?: boolean;
 }
 
 export interface Runtime {
+  startDownload?(
+    url: string,
+    headers: string,
+    timeoutMs: number,
+    maxBytes: number,
+    namespace: string,
+    token: string,
+    background: boolean,
+    acceptPreload: boolean,
+  ): Promise<NativeReply>;
+  promoteDownload?(token: string): void;
+  cancelDownload?(token: string): void;
+  /** 0 = no newer preload, 1 = queued or running, 2 = newer response ready. */
+  reconcilePreload?(
+    url: string,
+    headers: string,
+    namespace: string,
+    storedAt: number,
+    documentId: string,
+    responseHeaders: string,
+    expiresAt: number,
+  ): number;
+  discardPreload?(url: string, headers: string, namespace: string): Promise<boolean>;
   download(
     url: string,
     headers: string,
@@ -129,6 +155,7 @@ export type Resolved =
       source: PreloadResult['source'];
       document: DocumentRef;
       headers: Headers;
+      nativePreload?: boolean;
     };
 
 export type URLParser = new (url: string) => {

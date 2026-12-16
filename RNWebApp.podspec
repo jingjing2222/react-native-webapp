@@ -12,6 +12,7 @@ Pod::Spec.new do |s|
   s.source = { :git => 'https://github.com/jingjing2222/react-native-webapp.git', :tag => "v#{s.version}" }
   s.platform = :ios, '15.1'
   s.source_files = 'ios/**/*.{h,m,mm}'
+  s.private_header_files = 'ios/RNWAPreloader+Internal.h'
   s.frameworks = 'WebKit', 'Security'
   install_modules_dependencies(s)
 end

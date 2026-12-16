@@ -16,9 +16,33 @@ type Reply = {
   status: number;
   headers: string;
   document: Document | null;
+  receivedAt?: number;
+  preloaded?: boolean;
 };
 
 export interface Spec extends TurboModule {
+  startDownload(
+    url: string,
+    headers: string,
+    timeoutMs: number,
+    maxBytes: number,
+    cacheNamespace: string,
+    token: string,
+    background: boolean,
+    acceptPreload: boolean,
+  ): Promise<Reply>;
+  promoteDownload(token: string): void;
+  cancelDownload(token: string): void;
+  reconcilePreload(
+    url: string,
+    headers: string,
+    cacheNamespace: string,
+    storedAt: number,
+    documentId: string,
+    responseHeaders: string,
+    expiresAt: number,
+  ): number;
+  discardPreload(url: string, headers: string, cacheNamespace: string): Promise<boolean>;
   download(url: string, headers: string, timeoutMs: number, maxBytes: number): Promise<Reply>;
   importHTML(url: string, html: string, maxBytes: number): Promise<Document>;
   restoreDocument(key: string, url: string, maxBytes: number): Promise<SavedDocument | null>;

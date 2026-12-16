@@ -113,6 +113,7 @@ export function configure(options: LoaderOptions, parse: URLParser) {
   }
   return {
     ...options,
+    namespace,
     target,
     responseName,
     responseValue,

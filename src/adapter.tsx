@@ -24,6 +24,7 @@ export interface WebAppOptions extends LoaderOptions {
 export interface WebApp {
   readonly nativeConfig: NativeConfig;
   preload: ReturnType<typeof createLoader>['preload'];
+  cancelPreload: ReturnType<typeof createLoader>['cancelPreload'];
   invalidate: ReturnType<typeof createLoader>['invalidate'];
   /** Wait for outstanding storage writes. Rendering never waits for this. */
   flush(): Promise<void>;
@@ -363,6 +364,7 @@ export function bindWebApp(options: WebAppOptions, bindings: Bindings): WebApp {
       component: Adapter as unknown as NonNullable<NativeConfig['component']>,
     },
     preload: loader.preload,
+    cancelPreload: loader.cancelPreload,
     invalidate: loader.invalidate,
     flush: loader.flush,
     extend: (overrides) => bindWebApp(merge(options, overrides), bindings),

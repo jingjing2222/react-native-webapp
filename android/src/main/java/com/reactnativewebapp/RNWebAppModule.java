@@ -25,16 +25,9 @@ import java.security.spec.ECPoint;
 import java.security.spec.ECPublicKeySpec;
 import java.util.Arrays;
 import java.util.HashMap;
-import java.util.Locale;
 import java.util.Map;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
-import java.util.concurrent.TimeUnit;
-import okhttp3.CookieJar;
-import okhttp3.brotli.BrotliInterceptor;
-import okhttp3.OkHttpClient;
-import okhttp3.Request;
-import okhttp3.Response;
 import org.json.JSONObject;
 
 @ReactModule(name = RNWebAppModule.NAME)
@@ -44,9 +37,7 @@ public final class RNWebAppModule extends NativeWebAppSpec {
   private final DocumentStore documents = new DocumentStore();
   private final ExecutorService worker = Executors.newFixedThreadPool(3);
   private final ExecutorService verificationWorker = Executors.newSingleThreadExecutor();
-  private final OkHttpClient http = new OkHttpClient.Builder()
-      .addInterceptor(BrotliInterceptor.INSTANCE)
-      .cookieJar(CookieJar.NO_COOKIES).followRedirects(false).followSslRedirects(false).build();
+  private final DownloadQueue downloads = WebAppPreloader.QUEUE;
 
   RNWebAppModule(ReactApplicationContext context) {
     super(context);
@@ -54,10 +45,10 @@ public final class RNWebAppModule extends NativeWebAppSpec {
   }
 
   @Override public void invalidate() {
+    downloads.cancel(this, null);
     fileWorker.shutdown();
     worker.shutdownNow();
     verificationWorker.shutdownNow();
-    http.dispatcher().cancelAll();
     documents.clear();
     super.invalidate();
   }
@@ -87,41 +78,56 @@ public final class RNWebAppModule extends NativeWebAppSpec {
 
   @Override public void download(String url, String headers, double timeoutMs, double maxBytes,
       Promise promise) {
-    background(promise, () -> {
-      int limit = Math.min(DocumentStore.MAX_BYTES, (int) maxBytes);
-      Request.Builder builder = new Request.Builder().url(url);
-      for (var header : headerMap(headers).entrySet()) builder.header(header.getKey(), header.getValue());
-      Request request = builder.build();
-      if (!request.isHttps() || !request.url().username().isEmpty() || !request.url().password().isEmpty()) {
-        throw new IOException("Expected a public HTTPS URL");
-      }
-      var call = http.newCall(request);
-      call.timeout().timeout((long) timeoutMs, TimeUnit.MILLISECONDS);
-      try (Response response = call.execute()) {
-        JSONObject fields = new JSONObject();
-        for (String name : response.headers().names()) {
-          String key = name.toLowerCase(Locale.ROOT);
-          // Signal a stateful response without sending the cookie to JavaScript.
-          fields.put(key, key.startsWith("set-cookie") ? "" : String.join(", ", response.headers(name)));
+    startDownload(url, headers, timeoutMs, maxBytes, "default", "", false, false, promise);
+  }
+
+  @Override public void startDownload(String url, String headers, double timeoutMs, double maxBytes,
+      String namespace, String token, boolean background, boolean acceptPreload, Promise promise) {
+    int limit = Math.min(DocumentStore.MAX_BYTES, (int) maxBytes);
+    try {
+      downloads.load(this, token, url, namespace, headerMap(headers), (int) timeoutMs, limit, background,
+          acceptPreload, (response, error, preloaded, receivedAt) -> {
+        if (error != null) {
+          promise.reject("RNWA_DOWNLOAD", error);
+          return;
         }
-        WritableMap result = Arguments.createMap();
-        result.putInt("status", response.code());
-        result.putString("headers", fields.toString());
-        if (response.code() == 200 && !fields.has("set-cookie") && !fields.has("set-cookie2") &&
-            response.body() != null && DocumentType.accepts(fields.optString("content-type"))) {
-          var body = response.body();
-          if (body.contentLength() > limit || body.source().request((long) limit + 1)) {
-            throw new IOException("Document exceeds maxBytes");
-          }
-          byte[] bytes = body.source().readByteArray();
-          if (bytes.length > 0) result.putMap("document", documents.put(url, bytes, limit));
-          else result.putNull("document");
-        } else {
-          result.putNull("document");
-        }
-        return result;
-      }
-    });
+        background(promise, () -> {
+          WritableMap result = Arguments.createMap();
+          result.putInt("status", response.status);
+          result.putString("headers", new JSONObject(response.headers).toString());
+          result.putBoolean("preloaded", preloaded);
+          result.putDouble("receivedAt", receivedAt);
+          if (response.body == null) result.putNull("document");
+          else result.putMap("document", documents.put(url, response.body, limit));
+          return result;
+        });
+      });
+    } catch (Exception error) { promise.reject("RNWA_DOWNLOAD", error); }
+  }
+
+  @Override public void promoteDownload(String token) {
+    downloads.promote(this, token);
+  }
+
+  @Override public void cancelDownload(String token) {
+    downloads.cancel(this, token);
+  }
+
+  @Override public double reconcilePreload(String url, String headers, String namespace, double storedAt,
+      String id, String responseHeaders, double expiresAt) {
+    try {
+      var document = id.isEmpty() ? null : documents.get(id);
+      var offer = document != null && document.url.equals(url)
+          ? new DownloadQueue.Result(200, headerMap(responseHeaders), document.bytes) : null;
+      return downloads.reconcile(url, namespace, headerMap(headers), (long) storedAt, offer, (long) expiresAt);
+    } catch (Exception ignored) {
+      return 0; // An optional handoff must never invalidate a usable local entry.
+    }
+  }
+
+  @Override public void discardPreload(String url, String headers, String namespace, Promise promise) {
+    try { promise.resolve(downloads.discard(url, namespace, headerMap(headers), true)); }
+    catch (Exception error) { promise.reject("RNWA_DOWNLOAD", error); }
   }
 
   @Override public void importHTML(String url, String html, double maxBytes, Promise promise) {

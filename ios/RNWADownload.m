@@ -24,7 +24,7 @@
   return YES;
 }
 
-+ (void)start:(NSURLRequest *)request
++ (NSURLSessionDataTask *)task:(NSURLRequest *)request
         limit:(NSUInteger)limit
       timeout:(NSTimeInterval)timeout
    completion:(RNWACompletion)completion
@@ -42,8 +42,7 @@
   config.timeoutIntervalForRequest = timeout;
   // NSURLSession retains its delegate until invalidation. Its callback queue is serial.
   NSURLSession *session = [NSURLSession sessionWithConfiguration:config delegate:delegate delegateQueue:nil];
-  [[session dataTaskWithRequest:request] resume];
-  [session finishTasksAndInvalidate];
+  return [session dataTaskWithRequest:request];
 }
 
 - (void)URLSession:(NSURLSession *)session task:(NSURLSessionTask *)task
@@ -102,5 +101,6 @@
 - (void)URLSession:(NSURLSession *)session task:(NSURLSessionTask *)task didCompleteWithError:(NSError *)error
 {
   [self finish:error];
+  [session finishTasksAndInvalidate];
 }
 @end

@@ -1,6 +1,7 @@
 #import "RNWADocumentFiles.h"
 #import "RNWADocumentStore.h"
 #import "RNWAPreloader+Internal.h"
+#import "RNWAWebViewPrewarmer+Internal.h"
 #import <CommonCrypto/CommonDigest.h>
 #import <RNWebAppSpec/RNWebAppSpec.h>
 #import <Security/Security.h>
@@ -25,7 +26,7 @@ static WKWebView *FindWebView(UIView *parent)
   return nil;
 }
 
-@interface RNWebApp : NSObject <NativeWebAppSpec>
+@interface RNWebApp : NativeWebAppSpecBase <NativeWebAppSpec>
 @end
 
 @implementation RNWebApp {
@@ -45,9 +46,36 @@ RCT_EXPORT_MODULE(RNWebApp)
     _files = [RNWADocumentFiles new];
     _fileWorker = dispatch_queue_create("com.reactnativewebapp.files", DISPATCH_QUEUE_SERIAL);
     _documents = [RNWADocumentStore new];
+    [NSNotificationCenter.defaultCenter addObserver:self selector:@selector(warmupChanged:)
+        name:RNWAViewWarmupChanged object:nil];
     _worker = dispatch_queue_create("com.reactnativewebapp.document", DISPATCH_QUEUE_SERIAL);
   }
   return self;
+}
+
+- (void)warmupChanged:(NSNotification *)notification
+{
+  [self emitOnWarmupChanged:notification.object];
+}
+
+- (NSNumber *)prewarmView:(NSString *)slot
+{
+  return @([RNWAWebViewPrewarmer prewarmSlot:slot]);
+}
+
+- (NSNumber *)cancelViewWarmup:(NSString *)slot
+{
+  return @([RNWAWebViewPrewarmer cancelSlot:slot]);
+}
+
+- (NSNumber *)claimViewWarmup:(NSString *)slot token:(NSString *)token
+{
+  return @([RNWAWebViewPrewarmer claim:slot owner:self token:token]);
+}
+
+- (NSNumber *)releaseViewWarmup:(NSString *)token
+{
+  return @([RNWAWebViewPrewarmer releaseOwner:self token:token]);
 }
 
 - (NSDictionary *)store:(NSData *)data url:(NSString *)url limit:(NSUInteger)limit
@@ -131,6 +159,8 @@ RCT_EXPORT_MODULE(RNWebApp)
 
 - (void)invalidate
 {
+  [NSNotificationCenter.defaultCenter removeObserver:self name:RNWAViewWarmupChanged object:nil];
+  [RNWAWebViewPrewarmer releaseOwner:self token:nil];
   [RNWAPreloader cancel:nil owner:self];
 }
 

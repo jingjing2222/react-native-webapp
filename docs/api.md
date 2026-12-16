@@ -55,6 +55,18 @@ Only `origins` is required. Durations are nonnegative safe integers in milliseco
 
 Pass the object to [WebView](https://github.com/react-native-webview/react-native-webview/blob/master/docs/Reference.md#nativeconfig) with `source={{ uri }}`. No separate HTML, file path or `baseUrl` is necessary. The adapter forwards the WebView ref and native props. Keep `source`, `newSource` and `ref` out of overrides. [URL handling](./loading.md#which-requests-are-eligible) explains bypass cases.
 
+### app.slot(name, active)
+
+Returns a `NativeConfig` for `<WebView source={{ uri }} nativeConfig={app.slot('orders', open)} />`. Keep the wrapper mounted at the same position and control the parent container's visibility, touches and accessibility. The adapter reserves the `rnwaSlot` native prop. It composes the client's custom host, view manager and remaining props.
+
+When `active` is `false`, an eligible slot creates an empty native view only on request. It withholds the URL, scripts, callbacks and ref. When `true`, it runs the usual loader and recovery path, using the blank host when available. Closing drops that host. Ineligible sources wait until activation and then use regular WebView navigation. Keep the client, source and creation-time settings stable. [Complete example](./webview-warmup.md#react-native)
+
+### app.prewarm(name) and app.cancelPrewarm(name)
+
+`prewarm(name: string): boolean` requests one blank view. `true` confirms acceptance. The view may still be waiting for the matching inactive slot to mount. `cancelPrewarm(name: string): boolean` reports whether the matching pending reservation was cancelled. Neither method fetches a URL or changes an open page. A slot opens on demand if no warmup is available.
+
+Use 1–128 ASCII letters, digits, underscores, dots or hyphens. JS rejects invalid names and non-boolean activation flags. A name is shared process-wide across clients and the [Android and iOS APIs](./webview-warmup.md#native-entry-points). One pending name can be reserved at a time. A repeated hint refreshes its 15-second lifetime. A different name replaces it.
+
 ### app.preload(url, headers?)
 
 ```ts
@@ -90,7 +102,7 @@ await pending;
 
 ### app.invalidate(url, headers?)
 
-Returns `Promise<void>`. Use the same headers that selected the document. Drops this client's matching slot and the shared native handoff, prevents late results from repopulating this slot and queues removal of the file and optional index. An ineligible URL is a no-op. Other clients can finish their own work. The active page, their memory handles, cookies and browser cache remain intact.
+Returns `Promise<void>`. Use the same headers that selected the document. Drops this client's matching document and the shared native handoff, prevents late results from repopulating the entry and queues removal of the file and optional index. An ineligible URL is a no-op. Other clients can finish their own work. WebView reservations, the active page, other clients' memory handles, cookies and browser cache remain intact.
 
 ### app.flush()
 
@@ -123,7 +135,7 @@ Use WebView's `onLoad` and `onError` for navigation. A successfully recovered in
 
 ### Performance
 
-Pass `onPerformance(sample: WebAppPerformance)` to `createWebApp` or `extend`. The SDK observes the initial managed mount. It emits at most one sample, including any retry. It skips plain WebViews outside the configured policy and preload-only work. The SDK drops pending samples when the view unmounts or moves to another page. Your observer runs independently of `onLoad`.
+Pass `onPerformance(sample: WebAppPerformance)` to `createWebApp` or `extend`. The SDK observes the initial managed mount. For slots, measurement begins at activation and excludes the standby interval. It emits at most one sample, including any retry. It skips plain WebViews outside the configured policy and preload-only work. The SDK drops pending samples when the view unmounts or moves to another page. Your observer runs independently of `onLoad`.
 
 ```ts
 const app = createWebApp({

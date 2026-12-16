@@ -15,6 +15,50 @@ const preloader = 'ios/RNWAPreloader.m';
 
 export const cases = [
   [
+    'src/slot.ts',
+    'Reuse a standby WebView after disabling JavaScript',
+    '    props.javaScriptEnabled,',
+    '',
+  ],
+  [
+    'src/slot.ts',
+    'Let a stale renderer exit cancel a new reservation',
+    'if (!live || claimed !== reservation) return;',
+    'if (!live) return;',
+  ],
+  [adapter, 'Start a document request while the host is hidden', 'if (!active) return;', ''],
+  [adapter, 'Run caller scripts on the blank host', '|^injectedJavaScript', ''],
+  [
+    adapter,
+    'Replace the warmed instance at activation',
+    '<Document {...document} standby={standby} />',
+    '<Document key={String(slot.active)} {...document} standby={standby} />',
+  ],
+  [
+    'src/slot.ts',
+    'Forget a native reservation made before React mounted',
+    'runtime.onWarmupChanged(sync);\n    sync();',
+    'runtime.onWarmupChanged(sync);',
+  ],
+  [
+    'src/slot.ts',
+    'Leave the previous reservation alive after activation',
+    'runtime.cancelViewWarmup?.(name);\n      setStandby(null);',
+    'setStandby(null);',
+  ],
+  [
+    'android/src/main/java/com/reactnativewebapp/WarmupSlot.java',
+    'Allow a second Android slot in the same RN runtime',
+    'current == listener && id.equals(token)',
+    'current == listener',
+  ],
+  [
+    'ios/RNWAWebViewPrewarmer.m',
+    'Allow a second Apple slot in the same RN runtime',
+    'current == owner && [claimToken isEqualToString:token]',
+    'current == owner',
+  ],
+  [
     loader,
     'Hide a verified file preload from the native singleton',
     "offer ? entry.document.id : ''",

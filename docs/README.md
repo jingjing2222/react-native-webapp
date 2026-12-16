@@ -15,6 +15,7 @@
 | ------------------------------------------------------------ | ------------------------------------------------------------------------------------------------------------------------------------ |
 | Configure a client or replace a native host                  | [Client options and methods](./api.md#createwebappoptions)                                                                           |
 | Start a GET before React Native boots, share it or cancel it | [Native preload](./native-preload.md)                                                                                                |
+| Warm one blank WebView from JS, Kotlin or Swift              | [Slots, lifetime and measurements](./webview-warmup.md)                                                                              |
 | Compare app startup and cached screens under load            | [Preload measurements](./preload-results.md)                                                                                         |
 | Defer a React feature                                        | [Split builds and deployment](./build.md#defer-features)                                                                             |
 | Record first paint, file hits and recovery                   | [Performance callback](./api.md#performance)                                                                                         |

@@ -21,6 +21,12 @@ Each consuming loader checks the response
 - [Android](../android/src/main/java/com/reactnativewebapp/DocumentDownload.java) uses a credential-free OkHttp client. [iOS](../ios/RNWADownload.m) uses an ephemeral URLSession. Neither follows redirects. Both bound decoded bytes, compute SHA-256 and keep native handles in a bounded cache. The host can replace the transport with a JS request callback.
 - The web page owns routing, rendering and API requests. Use same-origin endpoints or configure CORS for the web origin. Fetch, cookies and XHR retain browser semantics inside the page. Preload does not execute the app or make its API requests.
 
+## WebView lifetime
+
+Document keys identify bytes. [Slots](./webview-warmup.md) identify a place in the React tree. Calls from JS, Kotlin and Swift use the same short-lived native reservation. An inactive slot subscribes before checking for a pending request, so a request made before the JS runtime starts works too. Each event triggers a fresh ownership check. The registry holds a weak runtime owner and a token for one committed React slot. It stores no Activity, view, URL or HTML.
+
+An eligible standby slot mounts the normal React Native WebView host with the source, page scripts and app callbacks withheld. Activation keeps that host and starts the existing document lookup. A missing reservation opens immediately. Changes to the request, display URL or creation-time settings get a fresh host. Closing removes the used host. React Native WebView keeps responsibility for its native instance throughout.
+
 ## Options
 
 See the [API reference](./api.md#webappoptions) for every option, default and method. A client holds request and cache policy. An extended client inherits those settings and gets its own memory slots.
@@ -79,5 +85,5 @@ Use a separate key per trust boundary. [The release builder](../demo/release.mjs
 
 - iOS 15.1+ passes bytes to [WKWebView.loadSimulatedRequest](https://developer.apple.com/documentation/webkit/wkwebview/loadsimulatedrequest%28_%3Aresponse%3Aresponsedata%3A%29). Android 8+ temporarily installs a [main-document interceptor](../android/src/main/java/com/reactnativewebapp/DocumentClient.java) and restores the host's client. Both use the original HTTPS URL and selected response headers. The platform must receive and verify the full body first.
 - Redirection cannot be represented by Android [WebResourceResponse](https://developer.android.com/reference/android/webkit/WebResourceResponse). Redirects, cookies and unsupported response types can require another navigation through WebView. Session-dependent pages should opt out up front. A regular page can still receive host-provided WebView callbacks. Validate bridge messages and navigation in the host.
-- Preload prepares bytes. The WebView is created on mount. See the [isolated early-mount experiment](./premount.md). Browser reload, back/forward, internal links, subresources, service workers and browser caches remain outside the loader. Path-level KV separation does not partition web cookies or localStorage.
+- Document preload prepares bytes. An optional [WebView slot](./webview-warmup.md) can mount one blank host early. Browser reload, back/forward, internal links, subresources, service workers and browser caches remain outside the loader. Path-level KV separation does not partition web cookies or localStorage.
 - The adapter depends on WebView's internal source host module and its ref resolving to a native view containing WKWebView or android.webkit.WebView. React Native's iOS registry lookup uses `viewRegistry_DEPRECATED`. Re-run the [device checks](../test/device/README.md) when upgrading either peer.

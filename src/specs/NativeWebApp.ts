@@ -1,4 +1,4 @@
-import type { TurboModule } from 'react-native';
+import type { CodegenTypes, TurboModule } from 'react-native';
 import { TurboModuleRegistry } from 'react-native';
 
 type Document = {
@@ -21,6 +21,11 @@ type Reply = {
 };
 
 export interface Spec extends TurboModule {
+  readonly onWarmupChanged: CodegenTypes.EventEmitter<string>;
+  prewarmView(slot: string): boolean;
+  cancelViewWarmup(slot: string): boolean;
+  claimViewWarmup(slot: string, token: string): boolean;
+  releaseViewWarmup(token: string): boolean;
   startDownload(
     url: string,
     headers: string,

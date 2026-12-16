@@ -49,7 +49,18 @@ On a clean browser cache, expect one marked and one ordinary GET per failing rou
 
 The first five pages use the original page's `fetch`. The relative request to `./api/probe` must reach port 34687 without the format header. Port 34689 serves two cross-origin responses. JavaScript can read `/allow` and must reject `/deny`. The server can receive both GETs. The SDK installs no fetch bridge.
 
-For the separate WebView lifecycle test, see the [early mount procedure and measurements](../../docs/premount.md).
+To rerun all six cases with warmed hosts, start `server.mjs` with `--slots`, rebundle and relaunch. Each destination requests a blank WebView and activates it after 500 ms. Expect the same six samples and two recoveries.
+
+## WebView slots
+
+See the [API and results](../../docs/webview-warmup.md). Use the release host and temporary trust setup above. Stop `server.mjs` and follow the [loopback replay setup](../field/README.md#replay-with-a-response-delay-and-rate-limit). Set `APP` and `TLS` to the host and certificate directories.
+
+1. In the disposable Android app, import `com.reactnativewebapp.WebAppPrewarmer`. Call `check(WebAppPrewarmer.prewarm(this, "boot"))` twice in `MainApplication.onCreate` before starting RN. In the iOS app, import `<RNWebApp/RNWAWebViewPrewarmer.h>` in the Swift bridging header. Call `precondition(RNWAWebViewPrewarmer.prewarm("boot"))` twice inside the app delegate's launch method before starting React. Leave the rest of app startup intact.
+2. Build the field fixtures with `npm run build:demo` and `npm run release:field`. Copy [slot.js](./slot.js) to `$APP/index.js`. Start `node test/field/replay.mjs "$TLS" "$APP" > replay.log`. In another terminal run `node test/field/control.mjs "$TLS" test/field/plan.json > host.log`. On Android forward ports 34687 and 34688. Rebundle after replay writes `testConfig.json`.
+3. Use a new controller log for each platform. Expect one GET of `/field/v1/shell/0/inline` per launch, 43 `slot-paint` reports, one `slot-idle` and one `slot-passed` after expiry. The first three screens verify the native reservation and warm up each measurement path. The fixture checks the actual host tag at every commit, scripts, messages, history and the activated ref. It also tests cancellation, replacement, expiration and release on close.
+4. Run `node test/device/slot-results.mjs android host.log` or substitute `ios`. This validates the complete log before replacing the platform's CSV. `original` is the tag before activation, with zero for no host. `actual` is the tag after opening. Run `npm run check:slots` to recompute both rows from the committed CSVs.
+
+Stop the two servers and remove test credentials, reverse mappings and disposable devices. The [earlier mount experiment](../../docs/premount.md) uses a different test-only wrapper.
 
 ## Historical payload experiment
 

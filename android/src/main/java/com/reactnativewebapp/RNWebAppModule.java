@@ -1,6 +1,7 @@
 package com.reactnativewebapp;
 
 import android.os.Build;
+import android.os.SystemClock;
 import android.util.Base64;
 import android.view.Choreographer;
 import android.view.View;
@@ -31,7 +32,7 @@ import java.util.concurrent.Executors;
 import org.json.JSONObject;
 
 @ReactModule(name = RNWebAppModule.NAME)
-public final class RNWebAppModule extends NativeWebAppSpec {
+public final class RNWebAppModule extends NativeWebAppSpec implements WarmupSlot.Listener {
   private final DocumentFiles files;
   private final ExecutorService fileWorker = Executors.newSingleThreadExecutor();
   private final DocumentStore documents = new DocumentStore();
@@ -45,12 +46,33 @@ public final class RNWebAppModule extends NativeWebAppSpec {
   }
 
   @Override public void invalidate() {
+    WebAppPrewarmer.SLOT.remove(this);
     downloads.cancel(this, null);
     fileWorker.shutdown();
     worker.shutdownNow();
     verificationWorker.shutdownNow();
     documents.clear();
     super.invalidate();
+  }
+
+  @Override public boolean prewarmView(String slot) {
+    return WebAppPrewarmer.prewarm(getReactApplicationContext(), slot);
+  }
+
+  @Override public boolean cancelViewWarmup(String slot) {
+    return WebAppPrewarmer.cancel(slot);
+  }
+
+  @Override public boolean claimViewWarmup(String slot, String token) {
+    return WebAppPrewarmer.SLOT.claim(slot, this, token, SystemClock.elapsedRealtime());
+  }
+
+  @Override public boolean releaseViewWarmup(String token) {
+    return WebAppPrewarmer.SLOT.release(this, token);
+  }
+
+  @Override public void warmupChanged(String name) {
+    emitOnWarmupChanged(name);
   }
 
   private interface Task { Object run() throws Exception; }

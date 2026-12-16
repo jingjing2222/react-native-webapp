@@ -39,4 +39,8 @@ The next 20 cases cover cache races, status handling, metadata-only revalidation
 
 The native preload change adds 15 faults. One exposed a missing assertion. A newer native response could be written to disk while the first mount still received the old document. The regression now inspects the actual handle selected for display. The complete macOS run detected **81 of 81** faults, with zero surviving and zero platform skips. The runner first checked the unmodified sources. A failing compile does not count as detection.
 
-A passing run covers the listed edits only. Native file and content-type tests run on the build host. Use the [device tests](../device/README.md) for WebView events, origin handling, browser recovery and native downloads. The separate [mount timing experiment](../../docs/premount.md) measures performance.
+## WebView slots
+
+Nine additional edits cover hidden requests and scripts, early native reservations, host identity, activation, changes to JavaScript permissions, delayed renderer exits and duplicate owners on Android and iOS. The macOS run detected **90 of 90** faults with no skips. The runner requires a named failing test for JS changes. A worker process exiting on its own earns no credit.
+
+A passing run covers the listed edits only. Native tests run on the build host. Use the [device tests](../device/README.md) for WebView events, origin handling, browser recovery and native downloads. The [slot measurements](../../docs/webview-warmup.md#measurements) cover performance.

@@ -91,6 +91,11 @@ export interface NativeReply {
 }
 
 export interface Runtime {
+  readonly onWarmupChanged?: (listener: (slot: string) => void) => { remove(): void };
+  prewarmView?(slot: string): boolean;
+  cancelViewWarmup?(slot: string): boolean;
+  claimViewWarmup?(slot: string, token: string): boolean;
+  releaseViewWarmup?(token: string): boolean;
   startDownload?(
     url: string,
     headers: string,

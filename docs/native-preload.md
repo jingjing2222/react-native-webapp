@@ -2,6 +2,8 @@
 
 Use this when native code already knows which public page the user is about to open. The host can start the GET during app startup or in a native navigation handler. The SDK creates no WebView and executes no page code during preload.
 
+To prepare the empty host as well, request a [WebView slot](./webview-warmup.md#native-entry-points) from Kotlin or Swift.
+
 ## Android
 
 Call the static API from Kotlin or Java. It needs no Activity, React context or JS runtime.

@@ -16,7 +16,12 @@ const { privateKey, publicKey } = generateKeyPairSync('ec', { namedCurve: 'prime
 const point = publicKey.export({ type: 'spki', format: 'der' }).subarray(-65);
 writeFileSync(
   join(app, 'testConfig.json'),
-  JSON.stringify({ origin, live, publicKey: point.toString('base64') }),
+  JSON.stringify({
+    origin,
+    live,
+    publicKey: point.toString('base64'),
+    slots: process.argv.includes('--slots'),
+  }),
 );
 const html = (name) => `<!doctype html><meta charset="UTF-8"><title>${name}</title>
 <p>${name} 주문 화면</p><script>

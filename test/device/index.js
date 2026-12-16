@@ -2,7 +2,7 @@ import React, { useEffect, useRef, useState } from 'react';
 import { AppRegistry, Text, View } from 'react-native';
 import WebView from 'react-native-webview';
 import { createWebApp } from 'react-native-webapp';
-import { origin, publicKey } from './testConfig.json';
+import { origin, publicKey, slots } from './testConfig.json';
 
 const report = (event, data) => {
   const body = JSON.stringify({ event, data });
@@ -62,7 +62,18 @@ const sources = ['memory', 'storage', 'memory', 'network', 'storage', 'network']
 
 function App() {
   const [step, next] = useState(-1);
+  const [opened, open] = useState(-1);
   const ref = useRef(null);
+  useEffect(() => {
+    if (!slots || !steps[step]) return;
+    const [client] = steps[step];
+    if (!client.prewarm('smoke')) report('failure', 'WebView warmup was rejected');
+    const timer = setTimeout(() => open(step), 500);
+    return () => {
+      clearTimeout(timer);
+      client.cancelPrewarm('smoke');
+    };
+  }, [step]);
   useEffect(() => {
     async function start() {
       report('start', true);
@@ -156,7 +167,7 @@ function App() {
       <WebView
         ref={ref}
         source={{ uri }}
-        nativeConfig={client.nativeConfig}
+        nativeConfig={slots ? client.slot('smoke', opened === step) : client.nativeConfig}
         onMessage={(event) => message(event).catch((e) => report('failure', String(e)))}
         onLoad={(event) => {
           report('load', event.nativeEvent.url);

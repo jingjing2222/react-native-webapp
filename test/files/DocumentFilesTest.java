@@ -26,6 +26,9 @@ public final class DocumentFilesTest {
     if (args.length > 1) {
       assert files.read(key, 100).metadata.equals("from-apple");
       assert Arrays.equals(files.read(key, 100).body, html);
+      assert files.matches(key, "from-apple");
+      files.remove(key);
+      assert root.listFiles().length == 0;
       System.out.println("Java read the Apple record");
       return;
     }
@@ -39,12 +42,30 @@ public final class DocumentFilesTest {
     assert path.getName().matches("[a-f0-9]{64}\\.rnwa");
     assert files.read(key, html.length).metadata.equals(metadata);
     assert Arrays.equals(files.read(key, html.length).body, html);
+    byte[] original = Files.readAllBytes(path.toPath());
+    assert files.matches(key, "");
+    assert files.matches(key, metadata);
+    assert !files.matches(key, "older");
+    assert !files.updateMetadata(key, "older", "late");
+    assert files.updateMetadata(key, metadata, "첫 갱신");
+    assert !files.updateMetadata(key, metadata, "late");
+    assert files.updateMetadata(key, "첫 갱신", "second");
+    assert !files.matches(key, metadata);
+    assert files.matches(key, "second");
+    assert files.read(key, 100).metadata.equals("second");
+    assert Arrays.equals(Files.readAllBytes(path.toPath()), original);
+    File sidecar = new File(path.getPath() + ".meta");
+    byte[] stale = Files.readAllBytes(sidecar.toPath());
+    reject(() -> files.updateMetadata(key, "second", new String(new char[150])));
     reject(() -> files.read(key, html.length - 1));
     reject(() -> files.write(key, metadata, new byte[201]));
     assert Arrays.equals(files.read(key, html.length).body, html);
     files.write(key, "updated", html);
     assert root.listFiles().length == 1;
     assert files.read(key, 100).metadata.equals("updated");
+    Files.write(sidecar.toPath(), stale);
+    assert files.read(key, 100).metadata.equals("updated");
+    assert sidecar.delete();
     // A well-formed record from a different format must still be a miss.
     byte[] otherVersion = Files.readAllBytes(path.toPath());
     otherVersion[3] = '1';
@@ -66,11 +87,14 @@ public final class DocumentFilesTest {
     Files.write(scratch.toPath(), new byte[]{1, 2});
     assert scratch.setLastModified(1000);
     assert Arrays.equals(files.read(key, 100).body, html);
+    assert files.updateMetadata(key, metadata, "evict");
     files.write("two", metadata, html);
     assert !scratch.exists();
     assert path.setLastModified(1000);
     files.write("three", metadata, html);
     assert files.read(key, 100) == null;
+    assert !sidecar.exists();
+    assert !files.updateMetadata(key, "evict", "resurrect");
     assert root.listFiles().length == 2;
     files.write("large", metadata, new byte[170]);
     assert root.listFiles().length == 1;
@@ -79,6 +103,7 @@ public final class DocumentFilesTest {
     assert root.delete();
     assert files.read(key, 100) == null;
     files.write(key, metadata, html);
+    assert files.updateMetadata(key, metadata, "from-java");
     System.out.println("Java cache tests passed");
   }
 }

@@ -11,15 +11,24 @@ const report = (event, data) => {
 };
 
 const kv = new Map();
+let writes = 0;
+let sampleIndex = 0;
 const storage = {
   getItem: async (key) => kv.get(key),
-  setItem: async (key, value) => kv.set(key, value),
+  setItem: async (key, value) => {
+    writes++;
+    kv.set(key, value);
+  },
   removeItem: async (key) => kv.delete(key),
 };
 const native = createWebApp({
   origins: [origin],
   publicKey,
   storage,
+  onPerformance(sample) {
+    report('performance', sample);
+    timings[sampleIndex++]?.resolve(sample);
+  },
   onEvent: (event) =>
     report(event.type, event.type === 'error' ? String(event.error) : event),
 });
@@ -40,7 +49,16 @@ const steps = [
   [native, plain, 'web'],
   [failing, origin + '/broken?item=42#retry', 'recovered'],
   [failing.extend({}), rejected, 'recovered'],
+  [native, origin + '/shop/details/nested', 'split'],
 ];
+const timings = steps.map(() => {
+  let resolve;
+  const promise = new Promise((done) => {
+    resolve = done;
+  });
+  return { promise, resolve };
+});
+const sources = ['memory', 'storage', 'memory', 'network', 'storage', 'network'];
 
 function App() {
   const [step, next] = useState(-1);
@@ -66,23 +84,54 @@ function App() {
     const data = JSON.parse(nativeEvent.data);
     report('message', data);
     if (data.ref === true) {
+      const sample = await timings[step].promise;
+      if (
+        sample.source !== sources[step] ||
+        sample.preloaded !== (step === 0 || step === 2) ||
+        sample.fallback !== (name === 'recovered') ||
+        sample.outcome !== 'loaded' ||
+        sample.resolveMs < 0 ||
+        sample.navigationMs < 0 ||
+        sample.url !== uri.split('#')[0] ||
+        !(sample.fcpMs === null || Number.isFinite(sample.fcpMs))
+      )
+        throw new Error('Unexpected performance sample: ' + JSON.stringify(sample));
+      if (step === 0) {
+        const validator = native.extend({ maxAgeMs: 1 });
+        const refreshed = await validator.preload(url);
+        await validator.flush();
+        if (refreshed.source !== 'revalidated' || writes !== 1)
+          throw new Error('Expected a metadata-only 304');
+      }
       if (step === 1) await native.preload(plain);
       if (step === 2) {
         if (kv.size !== 1) throw new Error('Ordinary HTML was stored');
       }
-      if (step >= 3) {
+      if (name === 'recovered') {
         await client.flush();
         if (kv.size !== 1 || failures !== step - 2)
           throw new Error('Expected one recovery per failed entry');
         if (step === 3) {
           await failing.preload(rejected);
           await failing.flush();
-        } else report('passed', true);
+        }
       }
+      if (name === 'split') report('passed', true);
       next(step + 1);
     } else {
       if (data.error) throw new Error(data.error);
-      if (
+      if (name === 'split') {
+        if (
+          data.name !== name ||
+          data.url !== uri ||
+          data.starts !== 1 ||
+          data.color !== 'rgb(0, 0, 255)' ||
+          data.entries.some((path) => path.includes('/assets/index-'))
+        )
+          throw new Error(
+            'Expected one entry and a lazy React component with its stylesheet',
+          );
+      } else if (
         data.name !== name ||
         data.url !== uri ||
         data.base !== uri ||
@@ -90,10 +139,11 @@ function App() {
       )
         throw new Error('Unexpected document URL, base or title');
       if (
-        data.api.path !== '/api/probe' ||
-        data.api.marker !== null ||
-        data.allowed !== 'cross' ||
-        data.blocked !== true
+        name !== 'split' &&
+        (data.api.path !== '/api/probe' ||
+          data.api.marker !== null ||
+          data.allowed !== 'cross' ||
+          data.blocked !== true)
       )
         throw new Error('Unexpected fetch origin or CORS result');
       ref.current.injectJavaScript(
@@ -108,7 +158,13 @@ function App() {
         source={{ uri }}
         nativeConfig={client.nativeConfig}
         onMessage={(event) => message(event).catch((e) => report('failure', String(e)))}
-        onLoad={(event) => report('load', event.nativeEvent.url)}
+        onLoad={(event) => {
+          report('load', event.nativeEvent.url);
+          if (name === 'split')
+            timings[step].promise.then(() =>
+              ref.current?.injectJavaScript('window.openDetails(); true;'),
+            );
+        }}
         onError={(event) => report('failure', event.nativeEvent.description)}
       />
     </View>

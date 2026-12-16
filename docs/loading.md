@@ -25,11 +25,13 @@ export function onOrdersPressIn() {
 }
 
 export function Orders() {
-  return <WebView<object> nativeConfig={app.nativeConfig} source={{ uri: url + '#today' }} />;
+  return <WebView nativeConfig={app.nativeConfig} source={{ uri: url + '#today' }} />;
 }
 ```
 
 Preloading prepares a document. A user can open the screen while that request is still in flight. The WebView mounts at screen entry and the page runs then. The [host experiment](./premount.md) measures what happens if the owner of the WebView mounts it earlier.
+
+When the host already knows a public destination at launch, [start the same request in Kotlin or Swift](./native-preload.md). The WebView can join it without an RN `preload` call. Use `app.cancelPreload(url)` to withdraw a speculative JS request if the user changes direction.
 
 ## Which requests are eligible?
 
@@ -86,4 +88,4 @@ await app.flush(); // Wait for pending file writes when a test needs them.
 await app.invalidate(url); // Forget this document for the client and remove its file.
 ```
 
-A stale but unexpired entry can render during an ETag refresh. The new document applies on a later open. The loader does not interrupt an active page or manage an archive of earlier releases. [Storage and refresh details](./architecture.md#storage-and-refresh)
+A stale but unexpired entry can render during an ETag refresh. A verified 304 updates the stored headers without rewriting the document. HTTP 429 and 5xx keep the original expiry and trigger a refresh error. Once expired, a document waits for a successful validation or replacement. A transport failure then follows the [normal recovery policy](#startup-recovery). The new document applies on a later open. The loader does not interrupt an active page or manage an archive of earlier releases. [Storage and refresh details](./architecture.md#storage-and-refresh) · [Observe source, FCP and recovery](./api.md#performance)

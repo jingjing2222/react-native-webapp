@@ -78,13 +78,23 @@ export function fakeRuntime(
         document: await runtime.importHTML(url, file.body, limit),
       };
     },
-    async removeDocument(key) {
+    async removeDocument(key, expected) {
+      if (expected && files.get(key)?.metadata !== expected) return false;
       files.delete(key);
+      return true;
     },
-    async persistDocument(key, id, metadata) {
+    async persistDocument(key, id, metadata, expected) {
+      if (expected && files.get(key)?.metadata !== expected) return false;
       const text = documents.get(id);
       if (!text) throw new Error('evicted');
       files.set(key, { metadata, body: text });
+      return true;
+    },
+    async updateMetadata(key, expected, metadata) {
+      const file = files.get(key);
+      if (!file || file.metadata !== expected) return false;
+      file.metadata = metadata;
+      return true;
     },
     contains: (id) => documents.has(id),
     async display(tag, id, url, headers) {
@@ -92,6 +102,9 @@ export function fakeRuntime(
     },
     async startupFailed() {
       return false;
+    },
+    async readFCP() {
+      return 42;
     },
     async verifySignature(key, payload, sig) {
       const bytes = Buffer.from(key, 'base64');

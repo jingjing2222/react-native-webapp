@@ -1,0 +1,38 @@
+{
+  "name": "@rn-webapp/unplugin",
+  "version": "0.1.0",
+  "description": "Inline a web app entry and its critical CSS for React Native WebView.",
+  "license": "MIT",
+  "author": "jingjing2222",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/jingjing2222/react-native-webapp.git",
+    "directory": "packages/unplugin"
+  },
+  "bugs": "https://github.com/jingjing2222/react-native-webapp/issues",
+  "type": "module",
+  "main": "./dist/build/unplugin.mjs",
+  "types": "./dist/build/unplugin.d.mts",
+  "exports": {
+    ".": {
+      "types": "./dist/build/unplugin.d.mts",
+      "default": "./dist/build/unplugin.mjs"
+    },
+    "./package.json": "./package.json"
+  },
+  "files": [
+    "dist"
+  ],
+  "scripts": {
+    "build": "tsc -p tsconfig.json",
+    "prepack": "npm run build"
+  },
+  "engines": {
+    "node": "^20.19.0 || >=22.12.0"
+  },
+  "dependencies": {
+    "acorn": "^8.19.2",
+    "parse5": "^7.3.0",
+    "unplugin": "^3.7.0"
+  }
+}

@@ -2,13 +2,13 @@
 
 [Guides](./README.md) · [Web build](./build.md) · [Loading and recovery](./loading.md) · [한국어](./ko.md)
 
-| Import                         | Runtime              | Exports                                                |
-| ------------------------------ | -------------------- | ------------------------------------------------------ |
-| `react-native-webapp`          | React Native         | `createWebApp`, `createMMKVStorage` and client types   |
-| `react-native-webapp/unplugin` | Build, ESM           | `webApp` (also default), `inlineHTML`, `InlineOptions` |
-| `react-native-webapp/server`   | Node with Fetch APIs | `createWebAppRoute`, `RouteOptions`                    |
+| Import                | Runtime              | Exports                                                |
+| --------------------- | -------------------- | ------------------------------------------------------ |
+| `react-native-webapp` | React Native         | `createWebApp`, `createMMKVStorage` and client types   |
+| `@rn-webapp/unplugin` | Build, ESM           | `webApp` (also default), `inlineHTML`, `InlineOptions` |
+| `@rn-webapp/server`   | Node with Fetch APIs | `createWebAppRoute`, `RouteOptions`                    |
 
-Keep the Node and build imports out of Metro. Install `unplugin` and `parse5` only in the build project.
+Keep the Node and build imports out of Metro. The standalone web packages include their runtime dependencies and have no React Native peers. The original `react-native-webapp/server` and `react-native-webapp/unplugin` exports still work. For the latter, install `unplugin` and `parse5` in the build project, plus `acorn@^8.15.0` for lazy splitting. Rebuild the mobile app with the matching native module whenever you upgrade this preview.
 
 ## createWebApp(options)
 
@@ -48,6 +48,7 @@ Only `origins` is required. Durations are nonnegative safe integers in milliseco
 | `maxBytes: number`           | `4_194_304`                | Decoded document limit in bytes, 1–16,777,216. Match it to your build.                                                             |
 | `timeoutMs: number`          | `10_000`                   | Request deadline, 1–120,000. Also limits a custom transport.                                                                       |
 | `nativeConfig: NativeConfig` | WebView host               | Existing component, native props and view manager to compose. A custom component must forward its ref to the actual WebView host.  |
+| `onPerformance(sample)`      | Unset                      | Observe [mount timing and paint](#performance) for a managed screen.                                                               |
 | `onEvent(event)`             | Unset                      | Observe [load and cache events](#events). Throwing in the observer does not change the result.                                     |
 
 ### app.nativeConfig
@@ -70,9 +71,26 @@ Returns `Promise<PreloadResult>`. Provide the same source headers on the eventua
 
 A result describes this lookup. A background refresh or OS eviction can change what the next lookup finds.
 
+### Native preload
+
+Call `WebAppPreloader.preload(url)` on Android or `RNWAPreloader.preload(url)` on iOS before starting React Native. Both return a Boolean immediately. The overloads with `namespace` and `headers` select a specific public variant. Use `cancel` with the same arguments to release the native request. A matching `app.preload` or WebView can share a queued, running or recently completed GET. See [Kotlin, Java, Swift and Objective-C setup](./native-preload.md).
+
+### app.cancelPreload(url, headers?)
+
+Returns `Promise<boolean>`. A `true` result means this client's pending speculative lookup was cancelled. Its `preload` promises reject with an error named `AbortError`. A missing, completed or promoted request returns `false`. Another client or the native host can still use the transfer. With a custom `request` callback, observe its `AbortSignal` to stop the underlying operation.
+
+```ts
+const pending = app.preload(uri).catch((error) => {
+  if (error.name !== 'AbortError') throw error;
+});
+// If the user abandons the destination before mounting it
+await app.cancelPreload(uri);
+await pending;
+```
+
 ### app.invalidate(url, headers?)
 
-Returns `Promise<void>`. Use the same headers that selected the document. Drops this client's matching slot, prevents late results from repopulating it and queues removal of the file and optional index. An ineligible URL is a no-op. The active page, other clients' memory handles, cookies and browser cache remain intact.
+Returns `Promise<void>`. Use the same headers that selected the document. Drops this client's matching slot and the shared native handoff, prevents late results from repopulating this slot and queues removal of the file and optional index. An ineligible URL is a no-op. Other clients can finish their own work. The active page, their memory handles, cookies and browser cache remain intact.
 
 ### app.flush()
 
@@ -80,7 +98,7 @@ Returns `Promise<void>` for this client's already queued writes and removals. Ca
 
 ### app.extend(overrides)
 
-Accepts `Partial<WebAppOptions>` and returns a new `WebApp`. Headers and `nativeConfig.props` merge by key. Other fields are replaced, including callbacks and arrays. The new client has independent requests and memory slots. Matching cache keys can still reuse files.
+Accepts `Partial<WebAppOptions>` and returns a new `WebApp`. Headers and `nativeConfig.props` merge by key. Other fields are replaced, including callbacks and arrays. The new client owns its validation policy and memory slots. Matching clients share native transfers and can reuse files when their full cache keys agree.
 
 ```ts
 const preview = app.extend({
@@ -102,6 +120,32 @@ const preview = app.extend({
 | `error`       | `phase`, `error: unknown`      | `storage`, `refresh`, `load` or `display`. A recoverable error can be followed by a successful browser navigation. |
 
 Use WebView's `onLoad` and `onError` for navigation. A successfully recovered initial failure is observable through `onEvent`. See [failure handling](./loading.md#startup-recovery).
+
+### Performance
+
+Pass `onPerformance(sample: WebAppPerformance)` to `createWebApp` or `extend`. The SDK observes the initial managed mount. It emits at most one sample, including any retry. It skips plain WebViews outside the configured policy and preload-only work. The SDK drops pending samples when the view unmounts or moves to another page. Your observer runs independently of `onLoad`.
+
+```ts
+const app = createWebApp({
+  origins: ['https://shop.example'],
+  onPerformance({ source, preloaded, resolveMs, navigationMs, fcpMs, fallback }) {
+    console.log({ source, preloaded, resolveMs, navigationMs, fcpMs, fallback });
+  },
+});
+```
+
+| Field               | Meaning                                                                                                                                    |
+| ------------------- | ------------------------------------------------------------------------------------------------------------------------------------------ |
+| `url`               | Canonical request URL without the fragment. Redact queries before sending telemetry.                                                       |
+| `kind` and `source` | Initial [resolution](#apppreloadurl-headers), even after recovery. If resolution fails, the defaults are `passthrough` and `webview`.      |
+| `preloaded`         | This mount joined or consumed a native or JS preload. Later ordinary memory hits are separate. A native handoff keeps `source: 'network'`. |
+| `fallback`          | The SDK retried after a transport, display or startup failure. A normal browser handoff has `fallback: false`.                             |
+| `outcome`           | `loaded` or `error` for the final attempt.                                                                                                 |
+| `resolveMs`         | React Native monotonic time from the layout effect to the initial document decision. A completed preload happened before this interval.    |
+| `navigationMs`      | Time from resolution to the final native finish or error event. Includes an unsuccessful initial navigation when recovery occurs.          |
+| `fcpMs`             | The final document's WebView paint entry in milliseconds from its own navigation start, or `null` when unavailable.                        |
+
+Keep the clocks separate. `resolveMs + navigationMs` measures mount to the final load event. FCP can occur before or after that event. Adding `fcpMs` to the sum double-counts part of the navigation. Only an opted-in observer triggers the fixed native paint query. A missing entry gets one retry after 120 ms and the read times out after 750 ms. Measurement errors do not trigger navigation.
 
 ### Custom transport
 
@@ -156,7 +200,7 @@ const indexed = app.extend({ storage: createMMKVStorage(mmkv) });
 
 ## Build plugin
 
-Import `webApp` from `react-native-webapp/unplugin`. Use `webApp.vite(options?)`, `webApp.rollup(options?)` or `webApp.rolldown(options?)`. The bundler must already emit an HTML asset and self-contained entry chunks. [Build examples and troubleshooting](./build.md)
+Import `webApp` from `@rn-webapp/unplugin`. Use `webApp.vite(options?)`, `webApp.rollup(options?)` or `webApp.rolldown(options?)`. The bundler must emit an HTML asset. By default each entry chunk must be self-contained. [Build examples and troubleshooting](./build.md)
 
 ### InlineOptions
 
@@ -164,7 +208,13 @@ Import `webApp` from `react-native-webapp/unplugin`. Use `webApp.vite(options?)`
 | ----------------------------- | --------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------ |
 | `entry`                       | `'index.html'`        | HTML path in the output bundle.                                                                                                                  |
 | `fileName`                    | `'index.inline.html'` | Additional output path. Existing output names are rejected.                                                                                      |
-| `base`                        | `'/'`                 | Public base for asset resolution. End the path with `/`.                                                                                         |
+| `base`                        | Vite base or `'/'`    | Public base for asset resolution. End the path with `/`.                                                                                         |
+| `inline.entry`                | `true`                | Embed emitted JS. Set false to keep the entry script at its public URL.                                                                          |
+| `inline.css`                  | `true`                | Embed linked styles. Set false to keep emitted CSS at its public URL.                                                                            |
+| `inline.dynamicImports`       | `true`                | Require dynamic dependencies to be bundled into the entry. Set false to allow [deferred chunks](./build.md#defer-features).                      |
+| `budget.raw`, `budget.brotli` | See below             | Decoded and Brotli byte limits. Each value overrides the matching legacy limit.                                                                  |
+| `report`                      | `false`               | Emit `webapp-report.json` in the bundler output.                                                                                                 |
+| `onReport(report)`            | Unset                 | Receive a `BuildReport` in memory. Includes `html` sizes and `files` with delivery mode, sizes and module contributions.                         |
 | `maxBytes`                    | `4_194_304`           | Hard limit on the decoded HTML's UTF-8 byte count.                                                                                               |
 | `maxBrotliBytes`              | Unset                 | Fail the build if the compressed document exceeds this budget.                                                                                   |
 | `brotliQuality`               | `11`                  | Integer from 0 to 11 for size reporting and the budget. Match the deployed encoder.                                                              |
@@ -176,7 +226,7 @@ Import `webApp` from `react-native-webapp/unplugin`. Use `webApp.vite(options?)`
 
 ## createWebAppRoute(options)
 
-Import from `react-native-webapp/server`. Returns `(request: Request) => Response`. Create one handler per canonical public URL at startup.
+Import from `@rn-webapp/server`. Returns `(request: Request) => Response`. Create one handler per canonical public URL at startup.
 
 | `RouteOptions` field              | Default                    | Meaning                                                                                     |
 | --------------------------------- | -------------------------- | ------------------------------------------------------------------------------------------- |

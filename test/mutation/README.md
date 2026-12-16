@@ -33,4 +33,10 @@ We tested the first 41 edits against the implementation with startup recovery, b
 
 Five further cases exercise shared request eviction, stale files after redirects and unsupported character sets in the JS, Android and Apple paths. The expanded macOS run detected all **46 of 46** faults with no platform skips. The five additions are excluded from the before/after comparison.
 
+The next 20 cases cover cache races, status handling, metadata-only revalidation, split module delivery, build budgets and performance observations. On macOS that suite detected **66 of 66** faults.
+
+## Native preload
+
+The native preload change adds 15 faults. One exposed a missing assertion. A newer native response could be written to disk while the first mount still received the old document. The regression now inspects the actual handle selected for display. The complete macOS run detected **81 of 81** faults, with zero surviving and zero platform skips. The runner first checked the unmodified sources. A failing compile does not count as detection.
+
 A passing run covers the listed edits only. Native file and content-type tests run on the build host. Use the [device tests](../device/README.md) for WebView events, origin handling, browser recovery and native downloads. The separate [mount timing experiment](../../docs/premount.md) measures performance.

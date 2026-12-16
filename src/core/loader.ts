@@ -1,4 +1,5 @@
 import { configure, isHTML, lifetime, normalize, signaturePayload } from './protocol';
+import { cancelled, transfer, type Transfer } from './transport';
 import { persistence, type Entry } from './storage';
 import type {
   Headers,
@@ -15,6 +16,10 @@ interface Slot {
   subscribers: number;
   entry?: Entry;
   pending?: Promise<Resolved>;
+  preloading?: boolean;
+  transfer?: Transfer;
+  cancelled?: boolean;
+  preloadedId?: string;
   refresh?: Promise<Resolved>;
 }
 
@@ -47,6 +52,7 @@ export function createLoader(options: LoaderOptions, runtime: Runtime, parse: UR
   }
 
   function active(target: Target, slot: Slot) {
+    if (slot.cancelled) throw cancelled();
     if (slots.get(target.key) !== slot) throw new Error('Web app request invalidated');
   }
 
@@ -85,64 +91,62 @@ export function createLoader(options: LoaderOptions, runtime: Runtime, parse: UR
     }
   }
 
-  async function request(target: Target, previous?: Entry) {
-    const { url } = target;
-    const { timeoutMs, maxBytes } = config;
-    const etag = previous?.headers.etag;
-    const headers = etag ? { ...target.headers, 'if-none-match': etag } : target.headers;
-    if (config.request) {
-      const controller = new AbortController();
-      let timer: ReturnType<typeof setTimeout> | undefined;
-      const timeout = new Promise<never>((_, reject) => {
-        timer = setTimeout(() => {
-          reject(new Error('Document request timed out'));
-          controller.abort();
-        }, timeoutMs);
-      });
-      const response = await Promise.race([
-        Promise.resolve().then(() =>
-          config.request!({ url, headers, signal: controller.signal, timeoutMs, maxBytes }),
-        ),
-        timeout,
-      ]).finally(() => clearTimeout(timer));
-      const fields = normalize(response.headers);
-      const document =
-        response.status === 200 && response.html && isHTML(fields)
-          ? await runtime.importHTML(url, response.html, maxBytes)
-          : null;
-      return { status: response.status, headers: fields, document };
-    }
-    const response = await runtime.download(
-      url,
-      JSON.stringify(headers),
-      timeoutMs,
-      maxBytes,
-    );
-    return { ...response, headers: normalize(JSON.parse(response.headers)) };
-  }
-
   async function fetchDocument(
     target: Target,
     slot: Slot,
     previous?: Entry,
+    refreshInBackground = false,
+    preferPreload = false,
   ): Promise<Resolved> {
-    async function download(entry?: Entry) {
+    async function download(entry?: Entry, acceptPreload = false) {
+      const etag = entry?.headers.etag;
+      const headers = etag ? { ...target.headers, 'if-none-match': etag } : target.headers;
       try {
-        return await request(target, entry);
+        const task = transfer(
+          runtime,
+          config,
+          target,
+          headers,
+          refreshInBackground || !!slot.preloading,
+          acceptPreload,
+        );
+        slot.transfer = task;
+        const response = await task.promise;
+        return { ...response, headers: normalize(JSON.parse(response.headers)) };
       } catch (error) {
         active(target, slot);
         throw new RequestError(
           error instanceof Error ? error.message : 'Document request failed',
           { cause: error },
         );
+      } finally {
+        delete slot.transfer;
       }
     }
-    let reply = await download(previous);
+    let reply = await download(
+      preferPreload ? undefined : previous,
+      preferPreload || !previous,
+    );
     active(target, slot);
+    // A completed handoff spent some of its freshness budget before RN ran.
+    // A mount joining a live GET is already a consumer of that response.
+    if (reply.receivedAt) {
+      const time = reply.receivedAt;
+      const max = reply.headers[config.responseName] ? config.maxAgeMs : config.preloadTimeMs;
+      const age = Date.now() - time;
+      if (
+        !Number.isSafeInteger(time) ||
+        age < 0 ||
+        age >= lifetime(reply.headers, target, max, time)
+      ) {
+        reply = await download();
+        active(target, slot);
+      }
+    }
     // A native memory warning may have evicted the only copy during the GET.
     if (
       reply.status === 304 &&
-      (!previous?.headers.etag || !runtime.contains(previous.document.id))
+      (preferPreload || !previous?.headers.etag || !runtime.contains(previous.document.id))
     ) {
       reply = await download();
       active(target, slot);
@@ -158,6 +162,11 @@ export function createLoader(options: LoaderOptions, runtime: Runtime, parse: UR
       };
     } else {
       const { status, headers, document } = reply;
+      if (previous && (status === 429 || (status >= 500 && status <= 599))) {
+        // A transient failure is not a change of representation. Keep the
+        // validator, but never extend the old document's lifetime.
+        throw new RequestError(`Web app refresh failed with HTTP ${status}`);
+      }
       const marker = headers[config.responseName];
       if (status === 200 && marker !== undefined && marker !== config.responseValue) {
         throw new Error('Unsupported web app response format');
@@ -176,12 +185,17 @@ export function createLoader(options: LoaderOptions, runtime: Runtime, parse: UR
         // Leave an already rendered page alone but retire both reusable copies.
         if (previous) {
           delete slot.entry;
-          void cache.remove(key);
+          void cache.remove(key, previous.metadata);
         }
         return passthrough;
       }
       if (!marker && config.requireInline) throw new Error('Expected an inline response');
-      entry = { kind: marker ? 'inline' : 'web', document, headers, storedAt: Date.now() };
+      entry = {
+        kind: marker ? 'inline' : 'web',
+        document,
+        headers,
+        storedAt: reply.receivedAt || Date.now(),
+      };
     }
 
     if (entry.kind === 'inline') await validate(url, entry);
@@ -191,19 +205,34 @@ export function createLoader(options: LoaderOptions, runtime: Runtime, parse: UR
     if (reusable) slot.entry = entry;
     else delete slot.entry;
     if (entry.kind === 'inline' && reusable) {
-      void cache.put(key, entry, () => emit({ type: 'stored', url }));
+      void cache.put(key, entry, previous, (saved) => {
+        if (saved) emit({ type: 'stored', url });
+        else if (slot.entry === entry) delete slot.entry;
+      });
     } else if (previous) {
-      void cache.remove(key);
+      void cache.remove(key, previous.metadata);
     }
-    return { ...entry, source: reply.status === 304 ? 'revalidated' : 'network' };
+    return {
+      ...entry,
+      source: reply.status === 304 ? 'revalidated' : 'network',
+      nativePreload: !!reply.preloaded,
+    };
   }
 
-  function refresh(target: Target, slot: Slot, previous: Entry) {
+  function refresh(
+    target: Target,
+    slot: Slot,
+    previous: Entry,
+    background = false,
+    preferPreload = false,
+  ) {
     if (!slot.refresh) {
-      slot.refresh = fetchDocument(target, slot, previous).finally(() => {
-        delete slot.refresh;
-        trim();
-      });
+      slot.refresh = fetchDocument(target, slot, previous, background, preferPreload).finally(
+        () => {
+          delete slot.refresh;
+          trim();
+        },
+      );
     }
     return slot.refresh;
   }
@@ -227,22 +256,43 @@ export function createLoader(options: LoaderOptions, runtime: Runtime, parse: UR
         }
       } catch (error) {
         active(target, slot);
+        if (entry) void cache.remove(target.key, entry.metadata);
         entry = undefined;
         emit({ type: 'error', phase: 'storage', error });
-        void cache.remove(target.key);
       }
       active(target, slot);
     }
     if (!entry) return slot.refresh ?? fetchDocument(target, slot);
     const age = Date.now() - entry.storedAt;
     const max = entry.kind === 'web' ? config.preloadTimeMs : config.maxAgeMs;
-    if (age < 0 || age >= lifetime(entry.headers, target, max, entry.storedAt)) {
+    const life = lifetime(entry.headers, target, max, entry.storedAt);
+    const expired = age < 0 || age >= life;
+    // Publish a fresh JS preload restored from disk by handle. Conversely, an
+    // explicit preload must join a newer native request even on a cache hit.
+    let shared = 0;
+    if (!slot.refresh && !config.request && runtime.reconcilePreload) {
+      const offer =
+        slot.preloading && entry.kind === 'inline' && !expired && age < config.staleTimeMs;
+      shared = runtime.reconcilePreload(
+        target.url,
+        JSON.stringify(target.headers),
+        config.namespace,
+        entry.storedAt,
+        offer ? entry.document.id : '',
+        offer ? JSON.stringify(entry.headers) : '',
+        entry.storedAt + Math.min(life, config.staleTimeMs),
+      );
+    }
+    if (shared && (slot.preloading || shared === 2 || expired || entry.kind === 'web')) {
+      return refresh(target, slot, entry, false, true);
+    }
+    if (expired) {
       if (entry.kind === 'inline') return refresh(target, slot, entry);
       delete slot.entry;
       return fetchDocument(target, slot);
     }
-    if (entry.kind === 'inline' && age >= config.staleTimeMs && !slot.refresh) {
-      void refresh(target, slot, entry).catch((error: unknown) =>
+    if (entry.kind === 'inline' && (shared || age >= config.staleTimeMs) && !slot.refresh) {
+      void refresh(target, slot, entry, true, !!shared).catch((error: unknown) =>
         emit({ type: 'error', phase: 'refresh', error }),
       );
     }
@@ -256,14 +306,30 @@ export function createLoader(options: LoaderOptions, runtime: Runtime, parse: UR
     slots.set(key, slot);
     // A shared promise settles before its last awaiting consumer resumes.
     slot.subscribers++;
+    const started = !slot.pending;
     if (!slot.pending) {
+      slot.preloading = mode === 'preload';
       slot.pending = resolve(target, slot).finally(() => {
         delete slot.pending;
       });
     }
+    const joined = !started && slot.preloading === true;
+    if (mode === 'mount' && joined) {
+      slot.preloading = false;
+      slot.transfer?.promote();
+    }
     try {
       const result = await slot.pending;
       active(target, slot);
+      const preloaded =
+        mode === 'mount' &&
+        result.kind !== 'passthrough' &&
+        (joined ||
+          result.nativePreload === true ||
+          (result.source === 'memory' && slot.preloadedId === result.document.id));
+      if (mode === 'mount') delete slot.preloadedId;
+      else if (started && result.kind !== 'passthrough')
+        slot.preloadedId = result.document.id;
       // An ordinary response can be handed off once. Concurrent subscribers
       // already waiting on this same transaction receive its result together.
       if (
@@ -274,9 +340,9 @@ export function createLoader(options: LoaderOptions, runtime: Runtime, parse: UR
         delete slot.entry;
       }
       emit({ type: 'resolved', url, result: { kind: result.kind, source: result.source } });
-      return result;
+      return { ...result, preloaded };
     } catch (error) {
-      emit({ type: 'error', phase: 'load', error });
+      if (!slot.cancelled) emit({ type: 'error', phase: 'load', error });
       throw error;
     } finally {
       slot.subscribers--;
@@ -291,11 +357,36 @@ export function createLoader(options: LoaderOptions, runtime: Runtime, parse: UR
     return { kind, source };
   }
 
+  function discardNative(target: Target) {
+    if (config.request || !runtime.discardPreload) return false;
+    return runtime.discardPreload(
+      target.url,
+      JSON.stringify(target.headers),
+      config.namespace,
+    );
+  }
+
+  async function cancelPreload(url: string, headers?: Headers) {
+    const target = config.target(url, headers);
+    if (!target) return false;
+    const slot = slots.get(target.key);
+    if (!slot?.pending || !slot.preloading) return false;
+    slot.cancelled = true;
+    slots.delete(target.key);
+    if (slot.entry) slots.set(target.key, { subscribers: 0, entry: slot.entry });
+    slot.transfer?.cancel();
+    return true;
+  }
+
   async function discard(target: Target, id?: string) {
     // Do not delete a newer release that completed a refresh during startup.
-    if (id !== undefined && slots.get(target.key)?.entry?.document.id !== id) return;
+    const entry = slots.get(target.key)?.entry;
+    if (id !== undefined && entry?.document.id !== id) return;
     slots.delete(target.key);
-    await cache.remove(target.key);
+    await Promise.all([
+      cache.remove(target.key, id === undefined ? '' : entry?.metadata),
+      discardNative(target),
+    ]);
     emit({ type: 'invalidated', url: target.url });
   }
 
@@ -308,6 +399,7 @@ export function createLoader(options: LoaderOptions, runtime: Runtime, parse: UR
     target: config.target,
     acquire,
     preload,
+    cancelPreload,
     invalidate,
     discard,
     flush: cache.flush,

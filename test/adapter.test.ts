@@ -16,6 +16,7 @@ import {
 } from '../src/adapter';
 import { defaults, deferred, fakeRuntime, html, plain, url } from './runtime';
 import type { WebAppResponse } from '../src/core/types';
+import type { WebAppPerformance } from '../src/core/performance';
 
 Object.assign(globalThis, {
   IS_REACT_ACT_ENVIRONMENT: true,
@@ -422,4 +423,138 @@ test('the host receives policy headers and no wire encoding for decoded HTML', a
     'referrer-policy': 'origin',
   });
   await base.close();
+});
+
+test('paint observation is opt-in and never delays onLoad or discloses document data', async (t) => {
+  const idle = setup();
+  const disabled = t.mock.method(idle.runtime, 'readFCP');
+  const finish = { nativeEvent: { url } };
+  await idle.mount();
+  await act(async () => idle.props().onLoadingFinish(finish));
+  await idle.close();
+  assert.equal(disabled.mock.callCount(), 0);
+
+  const samples: WebAppPerformance[] = [];
+  const base = setup({
+    onPerformance(sample) {
+      samples.push(sample);
+      throw new Error('observer');
+    },
+  });
+  const pending = deferred<number>();
+  const reads = t.mock.method(base.runtime, 'readFCP', () => pending.promise);
+  let loads = 0;
+  await base.client.preload(url);
+  await base.mount({ onLoadingFinish: () => loads++ });
+  await act(async () => base.props().onLoadingFinish(finish));
+  assert.equal(loads, 1);
+  assert.equal(samples.length, 0);
+  await act(async () => base.props().onLoadingFinish(finish));
+  pending.resolve(18.5);
+  await act(async () => {});
+  assert.equal(reads.mock.callCount(), 1);
+  assert.equal(samples.length, 1);
+  const { resolveMs, navigationMs, ...fields } = samples[0]!;
+  assert(resolveMs >= 0 && navigationMs >= 0);
+  assert.deepEqual(fields, {
+    url,
+    preloaded: true,
+    fallback: false,
+    source: 'memory',
+    kind: 'inline',
+    outcome: 'loaded',
+    fcpMs: 18.5,
+  });
+  await base.close();
+});
+
+test('in-flight preload counts once, later ordinary hits do not, and stale probes cannot report', async () => {
+  const samples: WebAppPerformance[] = [];
+  const gate = deferred<WebAppResponse>();
+  const base = setup(
+    { onPerformance: (s) => samples.push(s) },
+    fakeRuntime(() => gate.promise),
+  );
+  const preload = base.client.preload(url);
+  await base.mount();
+  gate.resolve(html());
+  await act(async () => {
+    await preload;
+  });
+  await act(async () => base.props().onLoadingFinish({ nativeEvent: { url } }));
+  assert.equal(samples[0]?.preloaded, true);
+  assert.equal(samples[0]?.source, 'network');
+  await base.close();
+  await base.mount();
+  await act(async () => base.props().onLoadingFinish({ nativeEvent: { url } }));
+  assert.equal(samples[1]?.preloaded, false);
+  assert.equal(samples[1]?.source, 'memory');
+  await base.close();
+
+  const delayed = deferred<number>();
+  base.runtime.readFCP = () => delayed.promise;
+  await base.mount();
+  await act(async () => base.props().onLoadingFinish({ nativeEvent: { url } }));
+  await base.change({ newSource: { uri: url + '&new=1' } });
+  delayed.resolve(400);
+  await act(async () => {});
+  assert.equal(samples.length, 2);
+  await base.close();
+});
+
+test('a startup retry emits one final browser measurement and keeps ordinary events intact', async () => {
+  const samples: WebAppPerformance[] = [];
+  const base = setup({ onPerformance: (s) => samples.push(s) });
+  base.runtime.startupFailed = async () => true;
+  base.runtime.readFCP = async () => {
+    throw new Error('unavailable');
+  };
+  const loads: unknown[] = [];
+  await base.mount({ onLoadingFinish: (event: unknown) => loads.push(event) });
+  const event = { nativeEvent: { url } };
+  await act(async () => base.props().onLoadingFinish(event));
+  assert.equal(samples.length, 0);
+  assert.deepEqual(loads, []);
+  assert.equal(base.props().newSource.uri, url);
+  await act(async () => base.props().onLoadingFinish(event));
+  assert.deepEqual(loads, [event]);
+  assert.equal(samples.length, 1);
+  assert.equal(samples[0]?.source, 'network');
+  assert.equal(samples[0]?.fallback, true);
+  assert.equal(samples[0]?.fcpMs, null);
+  assert.equal(samples[0]?.outcome, 'loaded');
+  await base.close();
+});
+
+test('hard-expired 503 uses the browser or reports a strict error without redisplaying expired HTML', async (t) => {
+  t.mock.timers.enable({ apis: ['Date'], now: 1_000_000 });
+  for (const requireInline of [true, false]) {
+    const samples: WebAppPerformance[] = [];
+    let fail = false;
+    const base = setup(
+      { requireInline, maxAgeMs: 20, onPerformance: (s) => samples.push(s) },
+      fakeRuntime(() => (fail ? { status: 503, headers: {} } : html())),
+    );
+    await base.client.preload(url);
+    await base.client.flush();
+    fail = true;
+    t.mock.timers.tick(20);
+    let errors = 0;
+    await base.mount({ onLoadingError: () => errors++ });
+    assert.equal(base.displays.length, 0);
+    assert.equal(base.files.size, 1);
+    if (requireInline) {
+      assert.equal(errors, 1);
+      assert.equal(base.props().newSource, undefined);
+      assert.equal(samples[0]?.outcome, 'error');
+    } else {
+      assert.equal(base.props().newSource.uri, url);
+      await act(async () => base.props().onLoadingFinish({ nativeEvent: { url } }));
+      assert.equal(samples[0]?.outcome, 'loaded');
+    }
+    assert.equal(samples.length, 1);
+    assert.equal(samples[0]?.fallback, !requireInline);
+    assert.equal(samples[0]?.preloaded, false);
+    await base.close();
+  }
 });

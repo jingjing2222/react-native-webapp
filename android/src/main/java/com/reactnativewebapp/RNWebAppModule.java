@@ -25,16 +25,9 @@ import java.security.spec.ECPoint;
 import java.security.spec.ECPublicKeySpec;
 import java.util.Arrays;
 import java.util.HashMap;
-import java.util.Locale;
 import java.util.Map;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
-import java.util.concurrent.TimeUnit;
-import okhttp3.CookieJar;
-import okhttp3.brotli.BrotliInterceptor;
-import okhttp3.OkHttpClient;
-import okhttp3.Request;
-import okhttp3.Response;
 import org.json.JSONObject;
 
 @ReactModule(name = RNWebAppModule.NAME)
@@ -43,9 +36,8 @@ public final class RNWebAppModule extends NativeWebAppSpec {
   private final ExecutorService fileWorker = Executors.newSingleThreadExecutor();
   private final DocumentStore documents = new DocumentStore();
   private final ExecutorService worker = Executors.newFixedThreadPool(3);
-  private final OkHttpClient http = new OkHttpClient.Builder()
-      .addInterceptor(BrotliInterceptor.INSTANCE)
-      .cookieJar(CookieJar.NO_COOKIES).followRedirects(false).followSslRedirects(false).build();
+  private final ExecutorService verificationWorker = Executors.newSingleThreadExecutor();
+  private final DownloadQueue downloads = WebAppPreloader.QUEUE;
 
   RNWebAppModule(ReactApplicationContext context) {
     super(context);
@@ -53,9 +45,10 @@ public final class RNWebAppModule extends NativeWebAppSpec {
   }
 
   @Override public void invalidate() {
+    downloads.cancel(this, null);
     fileWorker.shutdown();
     worker.shutdownNow();
-    http.dispatcher().cancelAll();
+    verificationWorker.shutdownNow();
     documents.clear();
     super.invalidate();
   }
@@ -85,41 +78,56 @@ public final class RNWebAppModule extends NativeWebAppSpec {
 
   @Override public void download(String url, String headers, double timeoutMs, double maxBytes,
       Promise promise) {
-    background(promise, () -> {
-      int limit = Math.min(DocumentStore.MAX_BYTES, (int) maxBytes);
-      Request.Builder builder = new Request.Builder().url(url);
-      for (var header : headerMap(headers).entrySet()) builder.header(header.getKey(), header.getValue());
-      Request request = builder.build();
-      if (!request.isHttps() || !request.url().username().isEmpty() || !request.url().password().isEmpty()) {
-        throw new IOException("Expected a public HTTPS URL");
-      }
-      var call = http.newCall(request);
-      call.timeout().timeout((long) timeoutMs, TimeUnit.MILLISECONDS);
-      try (Response response = call.execute()) {
-        JSONObject fields = new JSONObject();
-        for (String name : response.headers().names()) {
-          String key = name.toLowerCase(Locale.ROOT);
-          // Signal a stateful response without sending the cookie to JavaScript.
-          fields.put(key, key.startsWith("set-cookie") ? "" : String.join(", ", response.headers(name)));
+    startDownload(url, headers, timeoutMs, maxBytes, "default", "", false, false, promise);
+  }
+
+  @Override public void startDownload(String url, String headers, double timeoutMs, double maxBytes,
+      String namespace, String token, boolean background, boolean acceptPreload, Promise promise) {
+    int limit = Math.min(DocumentStore.MAX_BYTES, (int) maxBytes);
+    try {
+      downloads.load(this, token, url, namespace, headerMap(headers), (int) timeoutMs, limit, background,
+          acceptPreload, (response, error, preloaded, receivedAt) -> {
+        if (error != null) {
+          promise.reject("RNWA_DOWNLOAD", error);
+          return;
         }
-        WritableMap result = Arguments.createMap();
-        result.putInt("status", response.code());
-        result.putString("headers", fields.toString());
-        if (response.code() == 200 && !fields.has("set-cookie") && !fields.has("set-cookie2") &&
-            response.body() != null && DocumentType.accepts(fields.optString("content-type"))) {
-          var body = response.body();
-          if (body.contentLength() > limit || body.source().request((long) limit + 1)) {
-            throw new IOException("Document exceeds maxBytes");
-          }
-          byte[] bytes = body.source().readByteArray();
-          if (bytes.length > 0) result.putMap("document", documents.put(url, bytes, limit));
-          else result.putNull("document");
-        } else {
-          result.putNull("document");
-        }
-        return result;
-      }
-    });
+        background(promise, () -> {
+          WritableMap result = Arguments.createMap();
+          result.putInt("status", response.status);
+          result.putString("headers", new JSONObject(response.headers).toString());
+          result.putBoolean("preloaded", preloaded);
+          result.putDouble("receivedAt", receivedAt);
+          if (response.body == null) result.putNull("document");
+          else result.putMap("document", documents.put(url, response.body, limit));
+          return result;
+        });
+      });
+    } catch (Exception error) { promise.reject("RNWA_DOWNLOAD", error); }
+  }
+
+  @Override public void promoteDownload(String token) {
+    downloads.promote(this, token);
+  }
+
+  @Override public void cancelDownload(String token) {
+    downloads.cancel(this, token);
+  }
+
+  @Override public double reconcilePreload(String url, String headers, String namespace, double storedAt,
+      String id, String responseHeaders, double expiresAt) {
+    try {
+      var document = id.isEmpty() ? null : documents.get(id);
+      var offer = document != null && document.url.equals(url)
+          ? new DownloadQueue.Result(200, headerMap(responseHeaders), document.bytes) : null;
+      return downloads.reconcile(url, namespace, headerMap(headers), (long) storedAt, offer, (long) expiresAt);
+    } catch (Exception ignored) {
+      return 0; // An optional handoff must never invalidate a usable local entry.
+    }
+  }
+
+  @Override public void discardPreload(String url, String headers, String namespace, Promise promise) {
+    try { promise.resolve(downloads.discard(url, namespace, headerMap(headers), true)); }
+    catch (Exception error) { promise.reject("RNWA_DOWNLOAD", error); }
   }
 
   @Override public void importHTML(String url, String html, double maxBytes, Promise promise) {
@@ -138,19 +146,25 @@ public final class RNWebAppModule extends NativeWebAppSpec {
     });
   }
 
-  @Override public void persistDocument(String key, String id, String metadata, Promise promise) {
+  @Override public void persistDocument(String key, String id, String metadata, String expected, Promise promise) {
     var document = documents.get(id);
     schedule(fileWorker, promise, () -> {
       if (document == null) throw new IOException("Document evicted before persistence");
+      if (!files.matches(key, expected)) return false;
       files.write(key, metadata, document.bytes);
-      return null;
+      return true;
     });
   }
 
-  @Override public void removeDocument(String key, Promise promise) {
+  @Override public void updateMetadata(String key, String expected, String metadata, Promise promise) {
+    schedule(fileWorker, promise, () -> files.updateMetadata(key, expected, metadata));
+  }
+
+  @Override public void removeDocument(String key, String expected, Promise promise) {
     schedule(fileWorker, promise, () -> {
+      if (!files.matches(key, expected)) return false;
       files.remove(key);
-      return null;
+      return true;
     });
   }
 
@@ -159,7 +173,7 @@ public final class RNWebAppModule extends NativeWebAppSpec {
   }
 
   @Override public void verifySignature(String key, String payload, String signature, Promise promise) {
-    background(promise, () -> {
+    schedule(verificationWorker, promise, () -> {
       byte[] bytes = Base64.decode(key, Base64.NO_WRAP);
       if (bytes.length != 65 || bytes[0] != 4) return false;
       var params = AlgorithmParameters.getInstance("EC");
@@ -194,21 +208,44 @@ public final class RNWebAppModule extends NativeWebAppSpec {
     UiThreadUtil.runOnUiThread(() -> displayWhenMounted((int) tag, document, url, headers, 60, promise));
   }
 
-  // Only read a boolean from the initial page. No message handler or JS interface is exposed.
   @Override public void startupFailed(double tag, String url, Promise promise) {
+    probe(tag, url, false, promise);
+  }
+
+  @Override public void readFCP(double tag, String url, Promise promise) {
+    probe(tag, url, true, promise);
+  }
+
+  // Only fixed scalar probes on the original page. No message handler or JS interface.
+  private void probe(double tag, String url, boolean paint, Promise promise) {
+    Object unavailable = paint ? -2.0 : false;
+    String script = paint
+        ? "(()=>{const p=performance.getEntriesByName('first-contentful-paint','paint')[0];"
+            + "return p&&Number.isFinite(p.startTime)?p.startTime:-1})()"
+        : "window.__RNWA_BOOT_ERROR__ === true";
     UiThreadUtil.runOnUiThread(() -> {
       try {
         var manager = UIManagerHelper.getUIManagerForReactTag(getReactApplicationContext(), (int) tag);
         WebView view = manager == null ? null : webView(manager.resolveView((int) tag));
         if (view == null || !url.equals(view.getUrl()) || !view.getSettings().getJavaScriptEnabled()) {
-          promise.resolve(false);
+          promise.resolve(unavailable);
           return;
         }
-        view.evaluateJavascript("window.__RNWA_BOOT_ERROR__ === true",
-            result -> promise.resolve("true".equals(result) && url.equals(view.getUrl())));
+        view.evaluateJavascript(script, result -> {
+          if (result == null || !url.equals(view.getUrl())) promise.resolve(unavailable);
+          else if (!paint) promise.resolve("true".equals(result));
+          else {
+            try {
+              double value = Double.parseDouble(result);
+              promise.resolve(Double.isFinite(value) ? value : unavailable);
+            } catch (NumberFormatException ignored) {
+              promise.resolve(unavailable);
+            }
+          }
+        });
       } catch (RuntimeException ignored) {
         // A view can disappear after the finish event. Only an explicit failure triggers a retry.
-        promise.resolve(false);
+        promise.resolve(unavailable);
       }
     });
   }

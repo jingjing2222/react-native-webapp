@@ -3,22 +3,105 @@
 const build = 'src/build/unplugin.mts';
 const server = 'src/build/server.ts';
 const adapter = 'src/adapter.tsx';
+const performance = 'src/core/performance.ts';
 const loader = 'src/core/loader.ts';
 const protocol = 'src/core/protocol.ts';
 const storage = 'src/core/storage.ts';
 const android = 'android/src/main/java/com/reactnativewebapp/DocumentFiles.java';
 const apple = 'ios/RNWADocumentFiles.m';
 const memory = 'ios/RNWADocumentStore.m';
+const queue = 'android/src/main/java/com/reactnativewebapp/DownloadQueue.java';
+const preloader = 'ios/RNWAPreloader.m';
 
 export const cases = [
   [
+    loader,
+    'Hide a verified file preload from the native singleton',
+    "offer ? entry.document.id : ''",
+    "''",
+  ],
+  [loader, 'Ignore a newer native result on a warm screen', 'shared === 2', 'false'],
+  [
+    queue,
+    'Ignore a newer Android handoff',
+    'if (current.receivedAt > storedAt) return 2;',
+    'if (current.receivedAt > storedAt) return 0;',
+  ],
+  [
+    preloader,
+    'Renew HTTP age on an Apple file preload',
+    'body:body receivedAt:storedAt expiresAt:expiresAt',
+    'body:body receivedAt:Now() expiresAt:expiresAt',
+  ],
+  [
+    loader,
+    'Leave a queued preload behind a background request on mount',
+    'slot.transfer?.promote();',
+    '',
+  ],
+  [
+    loader,
+    'Cancel the transport after the screen has taken ownership',
+    '!slot?.pending || !slot.preloading',
+    '!slot?.pending',
+  ],
+  [
+    loader,
+    'Refresh a ready response lifetime on handoff',
+    'storedAt: reply.receivedAt || Date.now()',
+    'storedAt: Date.now()',
+  ],
+  [
+    loader,
+    'Reuse a native handoff past its HTTP freshness limit',
+    'age >= lifetime(reply.headers, target, max, time)',
+    'false',
+  ],
+  [loader, 'Do not report native preloads', 'result.nativePreload === true', 'false'],
+  [
+    queue,
+    'Let three background downloads occupy all Android transfers',
+    'background >= 2',
+    'background >= 3',
+  ],
+  [
+    queue,
+    'Restart a preloaded Android GET for the second RN client',
+    'if (!acceptPreload && job != null)',
+    'if (job != null && !job.subscribers.isEmpty())',
+  ],
+  [
+    queue,
+    'Cancel a shared Android request while another client still needs it',
+    'job.nativeInterest || !job.subscribers.isEmpty()',
+    'job.nativeInterest',
+  ],
+  [preloader, 'Ignore the Apple preload namespace', '[_name isEqualToString:name]', 'YES'],
+  [
+    preloader,
+    'Stop a shared Apple download when the native caller cancels',
+    'job.nativeInterest || job.subscribers.count',
+    'job.nativeInterest',
+  ],
+  [
+    preloader,
+    'Drop a completed inline response after the first Apple handoff',
+    'if (!job.fields[@"webapp-format"])',
+    'if (YES)',
+  ],
+  [
     build,
     'Vite drops the startup guard',
-    'source: inlineHTML(bundle, options)',
-    'source: inlineHTML(bundle, { ...options, detectStartupErrors: false })',
+    'const source = inlineHTML(bundle, {\n        ...options,',
+    'const source = inlineHTML(bundle, { ...options, detectStartupErrors: false,',
   ],
-  [build, 'Accept a static chunk dependency', 'chunk.imports.length || ', ''],
-  [build, 'Accept a lazy chunk dependency', ' || chunk.dynamicImports.length', ''],
+  [build, 'Accept a static chunk dependency', 'chunk.imports.length ||', ''],
+  [
+    build,
+    'Accept a lazy chunk dependency',
+    '(!split && chunk.dynamicImports.length)',
+    'false',
+  ],
   [
     build,
     'Run a deferred classic script early',
@@ -41,8 +124,8 @@ export const cases = [
   [
     build,
     'Accept a compressed document one byte over budget',
-    'brotliBytes > options.maxBrotliBytes',
-    'brotliBytes > options.maxBrotliBytes + 1',
+    'brotliBytes > maxBrotliBytes',
+    'brotliBytes > maxBrotliBytes + 1',
   ],
   [
     build,
@@ -126,10 +209,48 @@ export const cases = [
   ],
   [adapter, 'Lose the fresh host on a same-URL retry', 'key="web"', ''],
   [adapter, 'Intercept an authenticated WebView', 'props.basicAuthCredential', 'false'],
+  [adapter, 'Keep measuring an unmounted WebView', 'measurement.current?.cancel();', ''],
+  [adapter, 'Hide an automatic retry from telemetry', 'measurement.current?.retry();', ''],
+  [
+    performance,
+    'Report document selection as part of WebView navigation',
+    'navigationMs: end - resolved',
+    'navigationMs: end - start',
+  ],
+  [
+    performance,
+    'Count duplicate finish events as separate measurements',
+    'if (finished || cancelled) return;',
+    'if (cancelled) return;',
+  ],
+  [
+    performance,
+    'Report a missing paint as a zero-duration paint',
+    'value >= 0 ? value : null',
+    'value >= 0 ? value : 0',
+  ],
+  [
+    performance,
+    'Drop a paint that arrives after load',
+    'value === -1 && attempt === 0',
+    'value === -1 && attempt === 2',
+  ],
+  [
+    loader,
+    'Treat all memory hits as preloaded',
+    "result.source === 'memory' && slot.preloadedId === result.document.id",
+    "result.source === 'memory'",
+  ],
+  [
+    'src/build/chunks.mts',
+    'Resolve lazy stylesheets against a data URL',
+    "member.property.name === 'resolve'",
+    "member.property.name === 'notResolve'",
+  ],
   [
     loader,
     'Discard an updated release after a stale startup error',
-    'if (id !== undefined && slots.get(target.key)?.entry?.document.id !== id) return;',
+    'if (id !== undefined && entry?.document.id !== id) return;',
     '',
   ],
   [
@@ -172,6 +293,31 @@ export const cases = [
   ],
   [storage, 'Accept a record for the wrong key', 'value?.key !== key ||', ''],
   [
+    build,
+    'Ignore the new Brotli limit',
+    'options.budget?.brotli ?? options.maxBrotliBytes',
+    'options.maxBrotliBytes',
+  ],
+  [build, 'Inline CSS even when disabled', 'options.inline?.css === false', 'false'],
+  [
+    'src/build/chunks.mts',
+    'Resolve a lazy import against the route instead of the entry',
+    'new URL(specifier, new URL(entry, base))',
+    'new URL(specifier, base)',
+  ],
+  [
+    'src/build/chunks.mts',
+    'Load the entry twice from a shared React.lazy chunk',
+    'linked = true;',
+    'linked = false;',
+  ],
+  [
+    'src/build/chunks.mts',
+    'Forget deferred CSS in the report',
+    "mark(css, 'deferred');",
+    'void css;',
+  ],
+  [
     storage,
     'Ignore a mismatched digest index',
     ' || (index && expected !== document.sha256)',
@@ -206,11 +352,11 @@ export const cases = [
   [
     loader,
     'Keep the old file when refresh redirects to the browser',
-    'delete slot.entry;\n          void cache.remove(key);',
+    'delete slot.entry;\n          void cache.remove(key, previous.metadata);',
     'delete slot.entry;',
   ],
   [
-    loader,
+    'src/core/transport.ts',
     'Import unsupported HTML before inspecting the custom response',
     ' && isHTML(fields)',
     '',
@@ -226,5 +372,42 @@ export const cases = [
     'Allow Latin-1 into the Apple UTF-8 store',
     '![charset isEqualToString:@"utf-8"]',
     '![charset isEqualToString:@"iso-8859-1"] && ![charset isEqualToString:@"utf-8"]',
+  ],
+  [loader, 'Retire the cached page on HTTP 429', 'status === 429 || ', ''],
+  [
+    loader,
+    'Retire the cached page on HTTP 503',
+    'status >= 500 && status <= 599',
+    'status === 500',
+  ],
+  [
+    loader,
+    'Let a stale client discard a newer file',
+    "id === undefined ? '' : entry?.metadata",
+    "''",
+  ],
+  [
+    storage,
+    'Rewrite the full body after a 304',
+    'previous?.document === entry.document',
+    'false',
+  ],
+  [
+    storage,
+    'Overwrite a newer revision on a late refresh',
+    'id, metadata, expected)',
+    "id, metadata, '')",
+  ],
+  [
+    android,
+    'Apply stale Android policy headers to a new body',
+    'Arrays.equals(digest, MessageDigest.getInstance("SHA-256").digest(base))',
+    'digest.length > 0',
+  ],
+  [
+    apple,
+    'Apply stale Apple policy headers to a new body',
+    '!memcmp(update.bytes, Digest(base).bytes, CC_SHA256_DIGEST_LENGTH)',
+    'update.length > 0',
   ],
 ];

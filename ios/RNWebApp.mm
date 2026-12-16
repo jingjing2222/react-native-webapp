@@ -1,6 +1,6 @@
 #import "RNWADocumentFiles.h"
 #import "RNWADocumentStore.h"
-#import "RNWADownload.h"
+#import "RNWAPreloader+Internal.h"
 #import <CommonCrypto/CommonDigest.h>
 #import <RNWebAppSpec/RNWebAppSpec.h>
 #import <Security/Security.h>
@@ -66,29 +66,72 @@ RCT_EXPORT_MODULE(RNWebApp)
 - (void)download:(NSString *)url headers:(NSString *)headers timeoutMs:(double)timeoutMs
         maxBytes:(double)maxBytes resolve:(RCTPromiseResolveBlock)resolve reject:(RCTPromiseRejectBlock)reject
 {
+  [self startDownload:url headers:headers timeoutMs:timeoutMs maxBytes:maxBytes cacheNamespace:@"default"
+                token:@"" background:NO acceptPreload:NO resolve:resolve reject:reject];
+}
+
+- (void)startDownload:(NSString *)url headers:(NSString *)headers timeoutMs:(double)timeoutMs
+             maxBytes:(double)maxBytes cacheNamespace:(NSString *)name token:(NSString *)token
+           background:(BOOL)background acceptPreload:(BOOL)acceptPreload
+              resolve:(RCTPromiseResolveBlock)resolve reject:(RCTPromiseRejectBlock)reject
+{
   NSURL *target = [NSURL URLWithString:url];
   if (![target.scheme.lowercaseString isEqualToString:@"https"] || !target.host || target.user || target.password) {
     reject(@"RNWA_URL", @"Expected a public HTTPS URL", nil);
     return;
   }
-  NSMutableURLRequest *request = [NSMutableURLRequest requestWithURL:target];
-  request.allHTTPHeaderFields = Fields(headers);
   NSUInteger limit = MIN((NSUInteger)maxBytes, MaxBytes);
-  [RNWADownload start:request limit:limit timeout:timeoutMs / 1000
-           completion:^(NSInteger status, NSDictionary *fields, NSData *data, NSError *error) {
+  [RNWAPreloader loadURL:url namespace:name headers:Fields(headers) owner:self token:token
+               timeoutMs:(NSUInteger)timeoutMs limit:limit background:background acceptPreload:acceptPreload
+              completion:^(NSInteger status, NSDictionary *fields, NSData *data, NSError *error,
+                           BOOL preloaded, int64_t receivedAt) {
     if (error) {
       reject(@"RNWA_DOWNLOAD", error.localizedDescription, error);
       return;
     }
-    NSDictionary *ref = data.length ? [self store:data url:url limit:limit] : nil;
-    if (data.length && !ref) {
-      reject(@"RNWA_DOCUMENT", @"Expected valid UTF-8 HTML", nil);
-      return;
-    }
-    NSData *json = [NSJSONSerialization dataWithJSONObject:fields options:0 error:nil];
-    NSString *metadata = [[NSString alloc] initWithData:json encoding:NSUTF8StringEncoding];
-    resolve(@{@"status": @(status), @"headers": metadata, @"document": ref ?: NSNull.null});
+    dispatch_async(self->_worker, ^{
+      NSDictionary *ref = data.length ? [self store:data url:url limit:limit] : nil;
+      if (data.length && !ref) {
+        reject(@"RNWA_DOCUMENT", @"Expected valid UTF-8 HTML within maxBytes", nil);
+        return;
+      }
+      NSData *json = [NSJSONSerialization dataWithJSONObject:fields options:0 error:nil];
+      NSString *metadata = [[NSString alloc] initWithData:json encoding:NSUTF8StringEncoding];
+      resolve(@{@"status": @(status), @"headers": metadata, @"document": ref ?: NSNull.null,
+                @"preloaded": @(preloaded), @"receivedAt": @(receivedAt)});
+    });
   }];
+}
+
+- (void)promoteDownload:(NSString *)token
+{
+  [RNWAPreloader promote:token owner:self];
+}
+
+- (void)cancelDownload:(NSString *)token
+{
+  [RNWAPreloader cancel:token owner:self];
+}
+
+- (NSNumber *)reconcilePreload:(NSString *)url headers:(NSString *)headers cacheNamespace:(NSString *)name
+                      storedAt:(double)storedAt documentId:(NSString *)token responseHeaders:(NSString *)fields
+                     expiresAt:(double)expiresAt
+{
+  NSDictionary *document = token.length ? [_documents document:token] : nil;
+  NSData *body = [document[@"url"] isEqualToString:url] ? document[@"body"] : nil;
+  return @([RNWAPreloader reconcile:url namespace:name headers:Fields(headers) storedAt:(int64_t)storedAt
+                                 body:body fields:body ? Fields(fields) : nil expiresAt:(int64_t)expiresAt]);
+}
+
+- (void)discardPreload:(NSString *)url headers:(NSString *)headers cacheNamespace:(NSString *)name
+               resolve:(RCTPromiseResolveBlock)resolve reject:(RCTPromiseRejectBlock)reject
+{
+  resolve(@([RNWAPreloader discard:url namespace:name headers:Fields(headers)]));
+}
+
+- (void)invalidate
+{
+  [RNWAPreloader cancel:nil owner:self];
 }
 
 - (void)importHTML:(NSString *)url html:(NSString *)html maxBytes:(double)maxBytes
@@ -128,6 +171,7 @@ RCT_EXPORT_MODULE(RNWebApp)
 }
 
 - (void)persistDocument:(NSString *)key id:(NSString *)token metadata:(NSString *)metadata
+               expected:(NSString *)expected
                 resolve:(RCTPromiseResolveBlock)resolve reject:(RCTPromiseRejectBlock)reject
 {
   NSData *body = [_documents document:token][@"body"];
@@ -137,18 +181,33 @@ RCT_EXPORT_MODULE(RNWebApp)
   }
   dispatch_async(_fileWorker, ^{
     NSError *error = nil;
-    if ([self->_files write:key metadata:metadata body:body error:&error]) resolve(nil);
-    else reject(@"RNWA_FILE", error.localizedDescription, error);
+    BOOL saved = [self->_files matches:key expected:expected error:&error] &&
+      [self->_files write:key metadata:metadata body:body error:&error];
+    if (error) reject(@"RNWA_FILE", error.localizedDescription, error);
+    else resolve(@(saved));
   });
 }
 
-- (void)removeDocument:(NSString *)key
+- (void)updateMetadata:(NSString *)key expected:(NSString *)expected metadata:(NSString *)metadata
                resolve:(RCTPromiseResolveBlock)resolve reject:(RCTPromiseRejectBlock)reject
 {
   dispatch_async(_fileWorker, ^{
     NSError *error = nil;
-    if ([self->_files remove:key error:&error]) resolve(nil);
-    else reject(@"RNWA_FILE", error.localizedDescription, error);
+    BOOL saved = [self->_files updateMetadata:key expected:expected metadata:metadata error:&error];
+    if (error) reject(@"RNWA_FILE", error.localizedDescription, error);
+    else resolve(@(saved));
+  });
+}
+
+- (void)removeDocument:(NSString *)key expected:(NSString *)expected
+               resolve:(RCTPromiseResolveBlock)resolve reject:(RCTPromiseRejectBlock)reject
+{
+  dispatch_async(_fileWorker, ^{
+    NSError *error = nil;
+    BOOL removed = [self->_files matches:key expected:expected error:&error] &&
+      [self->_files remove:key error:&error];
+    if (error) reject(@"RNWA_FILE", error.localizedDescription, error);
+    else resolve(@(removed));
   });
 }
 
@@ -211,20 +270,37 @@ RCT_EXPORT_MODULE(RNWebApp)
   resolve(nil);
 }
 
-- (void)startupFailed:(double)tag url:(NSString *)url
-                resolve:(RCTPromiseResolveBlock)resolve reject:(RCTPromiseRejectBlock)reject
+- (void)probe:(double)tag url:(NSString *)url paint:(BOOL)paint resolve:(RCTPromiseResolveBlock)resolve
 {
+  NSNumber *unavailable = paint ? @(-2) : @NO;
+  NSString *script = paint
+    ? @"(()=>{const p=performance.getEntriesByName('first-contentful-paint','paint')[0];"
+      @"return p&&Number.isFinite(p.startTime)?p.startTime:-1})()"
+    : @"window.__RNWA_BOOT_ERROR__ === true";
   dispatch_async(dispatch_get_main_queue(), ^{
     WKWebView *view = FindWebView([self->_viewRegistry_DEPRECATED viewForReactTag:@(tag)]);
     if (![view.URL.absoluteString isEqualToString:url]) {
-      resolve(@NO);
+      resolve(unavailable);
       return;
     }
-    [view evaluateJavaScript:@"window.__RNWA_BOOT_ERROR__ === true"
-           completionHandler:^(id result, NSError *error) {
-      resolve(@(!error && [result isEqual:@YES] && [view.URL.absoluteString isEqualToString:url]));
+    [view evaluateJavaScript:script completionHandler:^(id result, NSError *error) {
+      if (error || ![view.URL.absoluteString isEqualToString:url] || ![result isKindOfClass:NSNumber.class])
+        resolve(unavailable);
+      else resolve(paint ? result : @([result isEqual:@YES]));
     }];
   });
+}
+
+- (void)startupFailed:(double)tag url:(NSString *)url
+              resolve:(RCTPromiseResolveBlock)resolve reject:(RCTPromiseRejectBlock)reject
+{
+  [self probe:tag url:url paint:NO resolve:resolve];
+}
+
+- (void)readFCP:(double)tag url:(NSString *)url
+        resolve:(RCTPromiseResolveBlock)resolve reject:(RCTPromiseRejectBlock)reject
+{
+  [self probe:tag url:url paint:YES resolve:resolve];
 }
 
 - (std::shared_ptr<facebook::react::TurboModule>)getTurboModule:

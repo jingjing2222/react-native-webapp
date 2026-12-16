@@ -1,21 +1,24 @@
 # How a URL reaches the WebView
 
 ```text
-WebApp.preload(url) ─┐
-                     ├─ resolve(url, headers) ─┬─ native document handle
-WebView mount ───────┘                         ├─ native file + optional digest index
-                                               └─ native GET
-                                                    ├─ plain HTML → one handoff
-                                                    ├─ marked HTML → verify → display + persist
-                                                    ├─ 304 → reuse validated bytes
-                                                    └─ redirect or stateful response → WebView navigation
+app.preload(url) ─┐
+                  ├─ loader ─┬─ native handle or file + optional digest index
+WebView mount ────┘          └─ join or start a GET ───┐
+                                                      ├─ shared native transport
+Kotlin / Swift preload ────────────────────────────────┘
+
+Each consuming loader checks the response
+  ├─ plain HTML → one handoff
+  ├─ marked HTML → verify → display + persist
+  ├─ 304 → reuse validated bytes
+  └─ redirect or stateful response → WebView navigation
 ```
 
 ## Ownership
 
-- The RN host decides when to preload or mount. [The adapter](../src/adapter.tsx) decorates the [WebView nativeConfig](https://github.com/react-native-webview/react-native-webview/blob/master/docs/Reference.md#nativeconfig). It receives both source shapes, preserves the configured view manager and forwards the ref to the existing host. The SDK registers no replacement WebView and modifies no global prototypes.
+- Native and JS hosts can start a preload. The RN host decides when to mount. [The adapter](../src/adapter.tsx) decorates the [WebView nativeConfig](https://github.com/react-native-webview/react-native-webview/blob/master/docs/Reference.md#nativeconfig). It receives both source shapes, preserves the configured view manager and forwards the ref to the existing host. The SDK registers no replacement WebView and modifies no global prototypes.
 - [The loader](../src/core/loader.ts) chooses representations, shares in-flight work, validates metadata, schedules persistence and applies freshness rules. React props never contain the downloaded HTML.
-- [Android](../android/src/main/java/com/reactnativewebapp/RNWebAppModule.java) uses a credential-free OkHttp client. [iOS](../ios/RNWADownload.m) uses an ephemeral URLSession. Neither follows redirects. Both bound decoded bytes, compute SHA-256 and keep native handles in a bounded cache. The host can replace the transport with a JS request callback.
+- [Android](../android/src/main/java/com/reactnativewebapp/DocumentDownload.java) uses a credential-free OkHttp client. [iOS](../ios/RNWADownload.m) uses an ephemeral URLSession. Neither follows redirects. Both bound decoded bytes, compute SHA-256 and keep native handles in a bounded cache. The host can replace the transport with a JS request callback.
 - The web page owns routing, rendering and API requests. Use same-origin endpoints or configure CORS for the web origin. Fetch, cookies and XHR retain browser semantics inside the page. Preload does not execute the app or make its API requests.
 
 ## Options
@@ -36,9 +39,15 @@ The key contains a schema version, namespace, canonical HTTPS URL, sorted normal
 
 For a matching preload, pass the same extra headers as the source to `app.preload(url, headers)` or set them on the client. Concurrent callers share one promise per key. A warm document can display while a refresh runs. A later open sees the updated entry. Changing the top-level URL starts a new document and remounts the inner host to isolate stale callbacks.
 
+### Shared preload
+
+The [Android queue](../android/src/main/java/com/reactnativewebapp/DownloadQueue.java) and [iOS queue](../ios/RNWAPreloader.m) each live for the app process. [A native hint](./native-preload.md) needs no RN module. A public GET is identified by namespace, URL without the fragment and normalized request headers. JS callers subscribe with a module owner and token. A screen promotes its own subscription. Abandoning one subscription cannot stop the GET while the native host or another client still needs it. A cancelled job's late completion cannot publish a new result.
+
+The transport can hold a short-lived response in native memory before the loader exists. A client rechecks freshness using the original receipt time and applies its own verification policy. A JS preload can also offer a verified file or memory hit back to the registry by handle. A newer ready response wins. A warm screen can display a usable local document while it joins a live update. Conditional validators stay separate. No native hint writes a file on its own.
+
 ### Storage and refresh
 
-The default lookup order is a native memory handle, a native file, then the server. A file hit avoids downloading the document after an app relaunch. A memory hit also avoids opening the file. Android uses a size-bounded LRU. The [iOS document store](../ios/RNWADocumentStore.m) evicts the least recently used handles before publishing a new one. Both have a 32 MiB byte budget. iOS additionally bounds the number of handles at 128. A handle can disappear while other documents load. The next lookup checks the file when the memory entry is gone. Native code computes the body digest and verifies a pinned signature before WebView delivery. The JS loader receives metadata and a handle. There is no native method to export document text to JS. Custom JS transports can still supply HTML in the opposite direction.
+The default lookup order is a native memory handle, a native file, then the shared transport. A file hit can avoid downloading the document after an app relaunch. A memory hit also avoids opening the file. Android uses a size-bounded LRU. The [iOS document store](../ios/RNWADocumentStore.m) evicts the least recently used handles before publishing a new one. Both have a 32 MiB byte budget. iOS additionally bounds the number of handles at 128. A handle can disappear while other documents load. The next lookup checks the file when the memory entry is gone. Native code computes the body digest and verifies a pinned signature before WebView delivery. The JS loader receives metadata and a handle. There is no native method to export document text to JS. Custom JS transports can still supply HTML in the opposite direction.
 
 - [Android](../android/src/main/java/com/reactnativewebapp/DocumentFiles.java) uses the internal [cache directory](https://developer.android.com/training/data-storage/app-specific#internal-remove-cache). [Apple platforms](../ios/RNWADocumentFiles.m) use [Library/Caches](https://developer.apple.com/library/archive/documentation/FileManagement/Conceptual/FileSystemProgrammingGuide/FileSystemOverview/FileSystemOverview.html). Both use the relative path `react-native-webapp/v2/<sha256-of-key>.rnwa`. The SDK never opens a page-provided path or navigates to a file URL.
 - The versioned file contains four magic bytes (`RNW2`), a big-endian 32-bit metadata length, a UTF-8 JSON manifest of at most 64 KiB, and raw HTML bytes. The manifest binds the cache key, timestamp, response headers and body digest. New records include the opaque document ID as a revision token. A restore always creates its own native memory handle. Both platforms validate lengths before accepting a record. The loader rechecks the key, digest, age, marker, and configured signature or verifier before showing a restored page.

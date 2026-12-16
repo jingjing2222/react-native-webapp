@@ -27,6 +27,8 @@ export function Orders() {
 
 Keep the client outside render. Call `prepareOrders()` when the user is likely to open the screen. Navigation can start immediately. A mount shares any pending preload. Without a preload, the screen resolves the same URL on demand.
 
+You can also start the GET before React Native launches. Call `WebAppPreloader.preload(uri)` on Android or `RNWAPreloader.preload(uri)` on iOS. The WebView above can take the result directly. There is no need for a second call in JS. [Native setup, priorities and cancellation](./docs/native-preload.md)
+
 - **First visit.** The native client requests the URL with `WebApp-Format: inline-v1`. A matching response header selects the inline build. Ordinary public HTML is displayed once.
 - **Next visit.** The client checks native memory and the app's cache directory before the network. HTML stays native through download, verification, storage and display. No JS storage library is required.
 - **Startup failure.** By default the SDK retries the original URL once through the regular WebView, without the format header. The build plugin can also detect uncaught startup exceptions. [Recovery rules and exceptions](./docs/loading.md#startup-recovery)

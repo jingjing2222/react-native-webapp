@@ -23,6 +23,34 @@ export function Orders() {
 
 클라이언트는 컴포넌트 바깥에서 한 번 만듭니다. 화면 이동이 예상되는 시점에 `prepare()`를 호출합니다. 바로 화면을 열어도 같은 요청을 이어 씁니다. 미리 받는 동안 웹 스크립트는 실행하지 않습니다. [설치 안내](../README.md#install-the-preview)와 [공개 데모 연결 예제](../example/App.tsx)를 참고하세요.
 
+## RN을 시작하기 전에 미리 받기
+
+앱이 첫 화면의 URL을 이미 알고 있다면 Android의 `MainApplication.onCreate`나 iOS의 `AppDelegate`에서 요청을 시작할 수 있습니다.
+
+```kotlin
+import com.reactnativewebapp.WebAppPreloader
+
+// super.onCreate() 다음, loadReactNative(this) 이전
+WebAppPreloader.preload("https://shop.example/orders")
+```
+
+```swift
+// 브리징 헤더에 #import <RNWebApp/RNWAPreloader.h> 추가
+_ = RNWAPreloader.preload("https://shop.example/orders")
+```
+
+화면에서는 위의 `<WebView>`를 그대로 사용합니다. JS에서 `prepare()`를 다시 호출할 필요가 없습니다. 기본 전송을 사용하는 네이티브와 RN 클라이언트는 같은 프로세스 안에서 URL, 네임스페이스, 공개 요청 헤더가 일치하면 한 요청을 공유합니다. 쿼리 문자열은 구분하고 `#` 뒤의 값은 화면에 표시할 때만 사용합니다.
+
+백그라운드 전송은 두 개까지 실행합니다. 화면에서 대기 중인 URL을 열면 해당 요청을 우선 처리합니다. 취소할 때는 Android에서 `WebAppPreloader.cancel(uri)`, iOS에서 `RNWAPreloader.cancel(uri)`, JS에서 `await app.cancelPreload(uri)`를 사용합니다. 다른 곳에서도 기다리는 요청은 계속 진행합니다. JS에서 취소한 `preload()`는 `AbortError`로 거부됩니다.
+
+네이티브 호출 직후에는 수신한 내용을 잠시 메모리에만 둡니다. 각 클라이언트가 응답 형식, 서명, 추가 검증을 확인한 뒤 재사용 가능한 인라인 문서만 파일에 저장합니다. WebView 생성은 기존처럼 호스트가 담당합니다. [설정과 측정 방법](./native-preload.md)
+
+### 첫 화면이 얼마나 빨라지나요?
+
+앱을 다시 실행하는 실험에서 네이티브 프리로드는 JS 프리로드보다 문서 준비 시간을 약 81~133ms 줄였습니다. 첫 표시까지 걸린 시간은 WebView 초기화와도 겹칩니다. 네 가지 조건 중 iOS 1.6Mbps에서만 일관된 단축이 관찰됐습니다. 중앙값은 627ms에서 602ms로 줄었습니다. 화면 진입 직전에 호출한 JS 프리로드와 비교한 값입니다.
+
+서명된 파일이 이미 있는 Android 화면은 다른 다운로드 때문에 서명 검증이 늦어질 수 있습니다. 검증 스레드를 분리하고 백그라운드 전송을 두 개로 제한해 이 대기를 줄였습니다. 세 번째 프리로드가 끝나는 시각은 그만큼 늦어질 수 있습니다. [실험 조건과 전체 결과](./preload-results.md)
+
 ## 웹 빌드
 
 저장소에서 `npm ci`, `npm pack`, `npm pack --workspaces`를 차례로 실행합니다. 앱에는 `react-native-webapp`, 웹 프로젝트에는 `@rn-webapp/unplugin`, Node 서버에는 `@rn-webapp/server`의 압축 파일을 설치합니다. 웹과 서버 패키지에는 React Native 의존성이 없습니다. 첫 화면에 필요한 코드가 한 파일에 들어오도록 엔트리를 정합니다.

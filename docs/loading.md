@@ -31,6 +31,8 @@ export function Orders() {
 
 Preloading prepares a document. A user can open the screen while that request is still in flight. The WebView mounts at screen entry and the page runs then. The [host experiment](./premount.md) measures what happens if the owner of the WebView mounts it earlier.
 
+When the host already knows a public destination at launch, [start the same request in Kotlin or Swift](./native-preload.md). The WebView can join it without an RN `preload` call. Use `app.cancelPreload(url)` to withdraw a speculative JS request if the user changes direction.
+
 ## Which requests are eligible?
 
 - Register exact HTTPS origins and restrict `shouldHandle` to public document routes. The callback receives the canonical URL with the query and without the hash.

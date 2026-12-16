@@ -16,6 +16,7 @@ The checks cover formatting, TypeScript, package behavior, signing, a Vite produ
 
 - Run `npm run test:mutation` to [replay the LLM-generated faults](./test/mutation/README.md) against the test suite. This runs on demand.
 - Use the [device checks](./test/device/README.md) for the compiled modules and WebView callbacks.
+- Use the [native launch fixture](./test/device/preload/README.md) to exercise early Kotlin and Swift requests, coalescing, promotion and cancellation. Run `node test/device/preload/analyze.mjs` to verify and summarize the recorded measurements.
 - To reproduce the [delivery experiments](./test/field/README.md), run `npm run release:field` after building the demo. Use `npm run check:field` to validate the recorded data and `npm run check:premount` for the separate [WebView mounting experiment](./docs/premount.md).
 
 ## Demo deployment

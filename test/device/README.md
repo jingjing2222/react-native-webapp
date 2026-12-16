@@ -2,6 +2,8 @@
 
 The test host is a disposable React Native community template named HelloWorld. The published sample app uses the normal [WebView API](../../example/App.tsx). These device fixtures exercise HTTPS negotiation in a controlled environment.
 
+See [native startup and priority checks](./preload/README.md) for the separate Kotlin and Swift launch hooks, shared GET, promotion and cancellation scenarios.
+
 1. Run `npm ci`, `npm run build:demo` and `npm pack` in the library. Create the separate app with `npx @react-native-community/cli@21.1.2 init HelloWorld --version 0.89.0`. Install the tarball and `react-native-webview@14.0.1` in that app. Install pods on iOS.
 2. Use a temporary test CA and a server certificate with a localhost SAN. The [helper](./make-test-cert.sh) creates both in a new directory. Keep keys out of the project. Only trust this CA in an isolated test environment.
 3. Copy [index.js](./index.js) into the app as its entry point. Start the fixture from the library checkout using `node test/device/server.mjs /path/to/HelloWorld /path/to/tls`. It listens on loopback, writes a new public verification key to the app's `testConfig.json` and prints test events. Bundle the app **after** starting the server. Rebundle after each server restart.

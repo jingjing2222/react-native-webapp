@@ -71,9 +71,26 @@ Returns `Promise<PreloadResult>`. Provide the same source headers on the eventua
 
 A result describes this lookup. A background refresh or OS eviction can change what the next lookup finds.
 
+### Native preload
+
+Call `WebAppPreloader.preload(url)` on Android or `RNWAPreloader.preload(url)` on iOS before starting React Native. Both return a Boolean immediately. The overloads with `namespace` and `headers` select a specific public variant. Use `cancel` with the same arguments to release the native request. A matching `app.preload` or WebView can share a queued, running or recently completed GET. See [Kotlin, Java, Swift and Objective-C setup](./native-preload.md).
+
+### app.cancelPreload(url, headers?)
+
+Returns `Promise<boolean>`. A `true` result means this client's pending speculative lookup was cancelled. Its `preload` promises reject with an error named `AbortError`. A missing, completed or promoted request returns `false`. Another client or the native host can still use the transfer. With a custom `request` callback, observe its `AbortSignal` to stop the underlying operation.
+
+```ts
+const pending = app.preload(uri).catch((error) => {
+  if (error.name !== 'AbortError') throw error;
+});
+// If the user abandons the destination before mounting it
+await app.cancelPreload(uri);
+await pending;
+```
+
 ### app.invalidate(url, headers?)
 
-Returns `Promise<void>`. Use the same headers that selected the document. Drops this client's matching slot, prevents late results from repopulating it and queues removal of the file and optional index. An ineligible URL is a no-op. The active page, other clients' memory handles, cookies and browser cache remain intact.
+Returns `Promise<void>`. Use the same headers that selected the document. Drops this client's matching slot and the shared native handoff, prevents late results from repopulating this slot and queues removal of the file and optional index. An ineligible URL is a no-op. Other clients can finish their own work. The active page, their memory handles, cookies and browser cache remain intact.
 
 ### app.flush()
 
@@ -81,7 +98,7 @@ Returns `Promise<void>` for this client's already queued writes and removals. Ca
 
 ### app.extend(overrides)
 
-Accepts `Partial<WebAppOptions>` and returns a new `WebApp`. Headers and `nativeConfig.props` merge by key. Other fields are replaced, including callbacks and arrays. The new client has independent requests and memory slots. Matching cache keys can still reuse files.
+Accepts `Partial<WebAppOptions>` and returns a new `WebApp`. Headers and `nativeConfig.props` merge by key. Other fields are replaced, including callbacks and arrays. The new client owns its validation policy and memory slots. Matching clients share native transfers and can reuse files when their full cache keys agree.
 
 ```ts
 const preview = app.extend({
@@ -117,16 +134,16 @@ const app = createWebApp({
 });
 ```
 
-| Field               | Meaning                                                                                                                                 |
-| ------------------- | --------------------------------------------------------------------------------------------------------------------------------------- |
-| `url`               | Canonical request URL without the fragment. Redact queries before sending telemetry.                                                    |
-| `kind` and `source` | Initial [resolution](#apppreloadurl-headers), even after recovery. If resolution fails, the defaults are `passthrough` and `webview`.   |
-| `preloaded`         | This mount joined a preload in flight or consumed the next ready document from this client's preload. Later memory hits are separate.   |
-| `fallback`          | The SDK retried after a transport, display or startup failure. A normal browser handoff has `fallback: false`.                          |
-| `outcome`           | `loaded` or `error` for the final attempt.                                                                                              |
-| `resolveMs`         | React Native monotonic time from the layout effect to the initial document decision. A completed preload happened before this interval. |
-| `navigationMs`      | Time from resolution to the final native finish or error event. Includes an unsuccessful initial navigation when recovery occurs.       |
-| `fcpMs`             | The final document's WebView paint entry in milliseconds from its own navigation start, or `null` when unavailable.                     |
+| Field               | Meaning                                                                                                                                    |
+| ------------------- | ------------------------------------------------------------------------------------------------------------------------------------------ |
+| `url`               | Canonical request URL without the fragment. Redact queries before sending telemetry.                                                       |
+| `kind` and `source` | Initial [resolution](#apppreloadurl-headers), even after recovery. If resolution fails, the defaults are `passthrough` and `webview`.      |
+| `preloaded`         | This mount joined or consumed a native or JS preload. Later ordinary memory hits are separate. A native handoff keeps `source: 'network'`. |
+| `fallback`          | The SDK retried after a transport, display or startup failure. A normal browser handoff has `fallback: false`.                             |
+| `outcome`           | `loaded` or `error` for the final attempt.                                                                                                 |
+| `resolveMs`         | React Native monotonic time from the layout effect to the initial document decision. A completed preload happened before this interval.    |
+| `navigationMs`      | Time from resolution to the final native finish or error event. Includes an unsuccessful initial navigation when recovery occurs.          |
+| `fcpMs`             | The final document's WebView paint entry in milliseconds from its own navigation start, or `null` when unavailable.                        |
 
 Keep the clocks separate. `resolveMs + navigationMs` measures mount to the final load event. FCP can occur before or after that event. Adding `fcpMs` to the sum double-counts part of the navigation. Only an opted-in observer triggers the fixed native paint query. A missing entry gets one retry after 120 ms and the read times out after 750 ms. Measurement errors do not trigger navigation.
 

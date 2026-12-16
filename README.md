@@ -2,7 +2,7 @@
 
 Build a React screen into one HTML file, preload its URL, and open it in [React Native WebView](https://github.com/react-native-webview/react-native-webview). The browser and the app share one HTTPS URL. Your page keeps its origin, so relative links and `fetch('/api/orders')` work the same way in both.
 
-[Documentation](./docs/README.md) · [API reference](./docs/api.md) · [Build guide](./docs/build.md) · [한국어](./docs/ko.md) · [Live demo](https://webapp.jingjing2222.com/) · [MIT](./LICENSE)
+[Documentation](./docs/README.md) · [API reference](./docs/api.md) · [Build guide](./docs/build.md) · [Benchmarks](#benchmarks) · [한국어](./docs/ko.md) · [Live demo](https://webapp.jingjing2222.com/) · [MIT](./LICENSE)
 
 ## Open a screen
 
@@ -32,6 +32,25 @@ You can also start the GET before React Native launches. Call `WebAppPreloader.p
 - **First visit.** The native client requests the URL with `WebApp-Format: inline-v1`. A matching response header selects the inline build. Ordinary public HTML is displayed once.
 - **Next visit.** The client checks native memory and the app's cache directory before the network. HTML stays native through download, verification, storage and display. No JS storage library is required.
 - **Startup failure.** By default the SDK retries the original URL once through the regular WebView, without the format header. The build plugin can also detect uncaught startup exceptions. [Recovery rules and exceptions](./docs/loading.md#startup-recovery)
+
+## Benchmarks
+
+With an 80 ms delay per response at 10 Mbps, a first visit in `react-native-webview` took **1.73× as long on Android** and **1.90× as long on iOS** as opening the same React screen from the native file cache.
+
+We measured from the request to mount a new WebView to first contentful paint (FCP). The regular WebView fetched HTML, JS and CSS with an empty cache. The inline build bundled them into one signed document (65.6 KB with Brotli). A file hit restored that document without a network request.
+
+| Network        | Platform                                       | WebView first visit | Inline first visit | Native file hit | Saved vs WebView first visit |
+| -------------- | ---------------------------------------------- | ------------------: | -----------------: | --------------: | ---------------------------: |
+| 10 Mbps, 80 ms | [Android](./docs/measurements/paced-tables.md) |            292.5 ms |           282.7 ms |        169.1 ms |         **123.4 ms (42.2%)** |
+| 10 Mbps, 80 ms | [iOS](./docs/measurements/ios-paced-tables.md) |            476.0 ms |           249.5 ms |        250.0 ms |         **226.0 ms (47.5%)** |
+| Public HTTPS   | [Android](./docs/measurements/field-tables.md) |          1,331.4 ms |           286.5 ms |        157.3 ms |       **1,174.1 ms (88.2%)** |
+| Public HTTPS   | [iOS](./docs/measurements/ios-field-tables.md) |            933.0 ms |           264.5 ms |        234.0 ms |         **699.0 ms (74.9%)** |
+
+Each time is the median of 12 runs on an Android 14 emulator or an iPhone 16 simulator running iOS 26.5. The release app was already running. The file hit excludes the earlier download and write.
+
+Timings varied more over public HTTPS. Browser caching can also close the gap. At 10 Mbps, the regular Android WebView took 169.1 ms when it reused JS and CSS, matching the native file hit.
+
+Run `npm run check:field` to verify the [recorded samples and summaries](./test/field/README.md). See also [native preload and app startup](./docs/preload-results.md) and [한국어 측정 결과](./docs/results.ko.md).
 
 ## Install the preview
 

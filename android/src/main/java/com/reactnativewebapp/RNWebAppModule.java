@@ -43,6 +43,7 @@ public final class RNWebAppModule extends NativeWebAppSpec {
   private final ExecutorService fileWorker = Executors.newSingleThreadExecutor();
   private final DocumentStore documents = new DocumentStore();
   private final ExecutorService worker = Executors.newFixedThreadPool(3);
+  private final ExecutorService verificationWorker = Executors.newSingleThreadExecutor();
   private final OkHttpClient http = new OkHttpClient.Builder()
       .addInterceptor(BrotliInterceptor.INSTANCE)
       .cookieJar(CookieJar.NO_COOKIES).followRedirects(false).followSslRedirects(false).build();
@@ -55,6 +56,7 @@ public final class RNWebAppModule extends NativeWebAppSpec {
   @Override public void invalidate() {
     fileWorker.shutdown();
     worker.shutdownNow();
+    verificationWorker.shutdownNow();
     http.dispatcher().cancelAll();
     documents.clear();
     super.invalidate();
@@ -165,7 +167,7 @@ public final class RNWebAppModule extends NativeWebAppSpec {
   }
 
   @Override public void verifySignature(String key, String payload, String signature, Promise promise) {
-    background(promise, () -> {
+    schedule(verificationWorker, promise, () -> {
       byte[] bytes = Base64.decode(key, Base64.NO_WRAP);
       if (bytes.length != 65 || bytes[0] != 4) return false;
       var params = AlgorithmParameters.getInstance("EC");

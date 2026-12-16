@@ -1,7 +1,7 @@
 import React, { useRef } from 'react';
 import { Button, SafeAreaView } from 'react-native';
 import { origin, publicKey } from './deployment';
-import WebView from 'react-native-webview';
+import WebView, { type WebViewProps } from 'react-native-webview';
 import { createWebApp } from '../src';
 
 const uri = origin + '/';
@@ -20,10 +20,10 @@ export function prepareCalculator() {
 }
 
 export default function App() {
-  const view = useRef<WebView<object>>(null);
+  const view = useRef<WebView<WebViewProps>>(null);
   return (
     <SafeAreaView style={{ flex: 1 }}>
-      <WebView<object>
+      <WebView
         ref={view}
         source={{ uri }}
         nativeConfig={webApp.nativeConfig}

@@ -21,7 +21,7 @@ export function prepareOrders() {
 }
 
 export function Orders() {
-  return <WebView<object> source={{ uri }} nativeConfig={app.nativeConfig} />;
+  return <WebView source={{ uri }} nativeConfig={app.nativeConfig} />;
 }
 ```
 

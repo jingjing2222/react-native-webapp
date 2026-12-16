@@ -17,7 +17,7 @@ const app = createWebApp({
 export const prepare = () => app.preload(uri);
 
 export function Orders() {
-  return <WebView<object> source={{ uri }} nativeConfig={app.nativeConfig} />;
+  return <WebView source={{ uri }} nativeConfig={app.nativeConfig} />;
 }
 ```
 

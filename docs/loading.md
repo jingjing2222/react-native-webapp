@@ -25,7 +25,7 @@ export function onOrdersPressIn() {
 }
 
 export function Orders() {
-  return <WebView<object> nativeConfig={app.nativeConfig} source={{ uri: url + '#today' }} />;
+  return <WebView nativeConfig={app.nativeConfig} source={{ uri: url + '#today' }} />;
 }
 ```
 

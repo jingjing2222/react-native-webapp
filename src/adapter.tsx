@@ -12,6 +12,7 @@ import { createLoader, RequestError } from './core/loader';
 import { measureLoad, type WebAppPerformance } from './core/performance';
 import { FORMAT, replayHeaders } from './core/protocol';
 import type { Headers, LoaderOptions, Runtime, Target, URLParser } from './core/types';
+import { slotKey, slotName, useWarmSlot, type Slot, type Standby } from './slot';
 
 export type NativeConfig = NonNullable<WebViewProps['nativeConfig']>;
 export interface WebAppOptions extends LoaderOptions {
@@ -23,6 +24,11 @@ export interface WebAppOptions extends LoaderOptions {
 
 export interface WebApp {
   readonly nativeConfig: NativeConfig;
+  /** Request a blank host in a mounted slot. Does not request a document. */
+  prewarm(name: string): boolean;
+  cancelPrewarm(name: string): boolean;
+  /** Mount this WebView empty on demand and activate it in the same React position. */
+  slot(name: string, active: boolean): NativeConfig;
   preload: ReturnType<typeof createLoader>['preload'];
   cancelPreload: ReturnType<typeof createLoader>['cancelPreload'];
   invalidate: ReturnType<typeof createLoader>['invalidate'];
@@ -43,6 +49,7 @@ type Source = {
 };
 type Event = { nativeEvent: { url?: string }; persist?(): void };
 type HostProps = {
+  rnwaSlot?: Slot;
   source?: Source;
   newSource?: Source;
   incognito?: boolean;
@@ -135,15 +142,19 @@ export function bindWebApp(options: WebAppOptions, bindings: Bindings): WebApp {
   const marker = (options.requestHeader ?? FORMAT).name.toLowerCase();
   const Host = (options.nativeConfig?.component ?? bindings.host) as ComponentType<HostProps>;
 
+  type DocumentProps = {
+    target: Target;
+    forwarded: ForwardedRef<unknown>;
+    hostProps: HostProps;
+  };
+
   function Document({
     target,
     forwarded,
     hostProps,
-  }: {
-    target: Target;
-    forwarded: ForwardedRef<unknown>;
-    hostProps: HostProps;
-  }) {
+    standby,
+  }: DocumentProps & { standby?: Standby | null }) {
+    const active = !standby;
     const [passthrough, setPassthrough] = useState(false);
     const view = useRef<unknown>(null);
     const latest = useRef(hostProps);
@@ -194,6 +205,7 @@ export function bindWebApp(options: WebAppOptions, bindings: Bindings): WebApp {
     // The parent keys this component by the canonical request and display URL.
     // Re-rendering the public WebView must not trigger another navigation.
     useLayoutEffect(() => {
+      if (!active) return;
       let current = true;
       retired.current = false;
       if (options.onPerformance)
@@ -231,9 +243,27 @@ export function bindWebApp(options: WebAppOptions, bindings: Bindings): WebApp {
         measurement.current = null;
         initial.current = null;
       };
-    }, []);
+    }, [active]);
 
     const { source, newSource, ...rest } = hostProps;
+    if (standby) {
+      // Keep the requested message bridge ready before Android's first navigation.
+      // Do not expose a ref, caller scripts or event handlers on the blank host.
+      for (const key of Object.keys(rest)) {
+        if (/^on[A-Z]|^injectedJavaScript/.test(key)) delete rest[key];
+      }
+      return (
+        <Host
+          {...rest}
+          onRenderProcessGone={standby.discard}
+          onContentProcessDidTerminate={standby.discard}
+          pointerEvents="none"
+          accessibilityElementsHidden
+          importantForAccessibility="no-hide-descendants"
+          style={[rest.style, { opacity: 0 }]}
+        />
+      );
+    }
     const matches = (url?: string) => url === target.displayURL || url === target.url;
     const measuredFinish = (event: Event, end?: number) => {
       if (matches(event.nativeEvent.url))
@@ -343,9 +373,26 @@ export function bindWebApp(options: WebAppOptions, bindings: Bindings): WebApp {
     );
   }
 
-  const Adapter = forwardRef<unknown, HostProps>((props, ref) => {
+  function SlotDocument({ slot, ...document }: DocumentProps & { slot: Slot }) {
+    const standby = useWarmSlot(runtime, slot);
+    if (!slot.active && !standby) return null;
+    return <Document {...document} standby={standby} />;
+  }
+
+  const Adapter = forwardRef<unknown, HostProps>((input, ref) => {
+    const { rnwaSlot, ...props }: HostProps = input;
     const target = getTarget(props, loader);
-    if (!target) return <Host {...props} ref={ref} />;
+    if (!target) return rnwaSlot && !rnwaSlot.active ? null : <Host {...props} ref={ref} />;
+    if (rnwaSlot)
+      return (
+        <SlotDocument
+          key={slotKey(rnwaSlot.name, target, props)}
+          slot={rnwaSlot}
+          target={target}
+          forwarded={ref}
+          hostProps={props}
+        />
+      );
     return (
       <Document
         key={JSON.stringify([target.key, target.displayURL])}
@@ -356,12 +403,29 @@ export function bindWebApp(options: WebAppOptions, bindings: Bindings): WebApp {
     );
   });
   Adapter.displayName = 'WebAppNativeConfig';
+  const nativeConfig: NativeConfig = {
+    ...options.nativeConfig,
+    // WebView types restrict component to the host itself. At runtime it is
+    // a normal React element with a forwarded ref to that exact host.
+    component: Adapter as unknown as NonNullable<NativeConfig['component']>,
+  };
   return {
-    nativeConfig: {
-      ...options.nativeConfig,
-      // WebView types restrict component to the host itself. At runtime it is
-      // a normal React element with a forwarded ref to that exact host.
-      component: Adapter as unknown as NonNullable<NativeConfig['component']>,
+    nativeConfig,
+    prewarm(name) {
+      const key = slotName(name);
+      return runtime.prewarmView?.(key) ?? false;
+    },
+    cancelPrewarm(name) {
+      const key = slotName(name);
+      return runtime.cancelViewWarmup?.(key) ?? false;
+    },
+    slot(name, active) {
+      if (typeof active !== 'boolean')
+        throw new Error('A WebView slot needs an active flag.');
+      return {
+        ...nativeConfig,
+        props: { ...nativeConfig.props, rnwaSlot: { name: slotName(name), active } },
+      };
     },
     preload: loader.preload,
     cancelPreload: loader.cancelPreload,

@@ -1,6 +1,6 @@
 # react-native-webapp 사용법
 
-[문서 목차](./README.md) · [API 레퍼런스](./api.md) · [빌드 가이드](./build.md) · [성능 측정](./results.ko.md) · [WebView 사전 생성 실험](./premount.md#한국어-요약)
+[문서 목차](./README.md) · [API 레퍼런스](./api.md) · [빌드 가이드](./build.md) · [성능 측정](./results.ko.md) · [WebView 사전 생성](#빈-webview-미리-만들기)
 
 하나의 URL을 브라우저와 React Native에서 함께 사용합니다. 서버가 일반 HTML을 보내면 그 응답을 WebView에 표시합니다. 규약에 맞는 인라인 HTML을 보내면 검증한 뒤 네이티브 메모리와 앱 캐시 디렉터리에 보관합니다.
 
@@ -22,6 +22,38 @@ export function Orders() {
 ```
 
 클라이언트는 컴포넌트 바깥에서 한 번 만듭니다. 화면 이동이 예상되는 시점에 `prepare()`를 호출합니다. 바로 화면을 열어도 같은 요청을 이어 씁니다. 미리 받는 동안 웹 스크립트는 실행하지 않습니다. [설치 안내](../README.md#install-the-preview)와 [공개 데모 연결 예제](../example/App.tsx)를 참고하세요.
+
+## 빈 WebView 미리 만들기
+
+다음에 열 화면을 예상할 수 있고 해당 컴포넌트를 미리 마운트할 수 있다면 `app.prewarm('orders')`로 빈 WebView를 준비하세요. 문서가 필요하면 `app.preload(uri)`도 함께 호출합니다. 둘 중 어느 쪽이 먼저 끝나도 바로 화면을 열 수 있습니다.
+
+```tsx
+import { StyleSheet, View } from 'react-native';
+
+export function prepareOrders() {
+  app.prewarm('orders');
+  return app.preload(uri);
+}
+
+export function OrdersLayer({ open }: { open: boolean }) {
+  return (
+    <View
+      style={[StyleSheet.absoluteFill, !open && { opacity: 0 }]}
+      pointerEvents={open ? 'auto' : 'none'}
+      accessibilityElementsHidden={!open}
+      importantForAccessibility={open ? 'auto' : 'no-hide-descendants'}
+    >
+      <WebView source={{ uri }} nativeConfig={app.slot('orders', open)} />
+    </View>
+  );
+}
+```
+
+`<OrdersLayer open={open} />`을 같은 위치에 유지합니다. 사용자가 탭하면 `open`을 `true`로 바꿉니다. 대기 중에는 대상 URL을 요청하거나 페이지 코드를 실행하지 않습니다. 준비가 안 됐으면 그 자리에서 새 WebView를 만듭니다. 닫으면 사용한 뷰를 해제합니다.
+
+Android의 `WebAppPrewarmer.prewarm(this, "orders")`와 iOS의 `RNWAWebViewPrewarmer.prewarm("orders")`도 같은 예약을 사용합니다. RN이 시작하기 전에는 Android에서 엔진 초기화를 시작할 수 있고 iOS에서는 예약을 보관합니다. 두 플랫폼 모두 실제 뷰는 React Native WebView가 해당 자리에 마운트될 때 만듭니다. 화면 진입 시에만 컴포넌트가 생기는 구조라면 문서 프리로드부터 적용하세요.
+
+프로세스 전체에 대기 예약을 하나만 둡니다. 같은 이름으로 다시 호출하면 그 시점부터 15초 동안 유지되고, 다른 이름을 요청하면 교체됩니다. `app.cancelPrewarm('orders')`는 대기 중인 뷰만 취소합니다. 문서 다운로드는 `app.cancelPreload(uri)`로 따로 취소할 수 있습니다. [네이티브 설정과 측정 결과](./webview-warmup.md)
 
 ## RN을 시작하기 전에 미리 받기
 

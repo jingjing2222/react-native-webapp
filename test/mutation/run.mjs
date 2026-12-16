@@ -73,10 +73,11 @@ try {
       console.log('SURVIVED', name);
       continue;
     }
-    // A tool or compiler failure does not demonstrate a failing behavior test.
+    // Node also reports a failed worker as "not ok ... - test/the-file.test.ts".
+    // Require a named assertion from the suite, never credit a crashed worker.
     const failure = native
       ? output.match(/^.*(?:java.lang.AssertionError|Assertion failed:).*$/m)
-      : output.match(/^not ok \d+ - (.+)$/m);
+      : output.match(/^not ok \d+ - (?!test\/.*\.test\.ts$)(.+)$/m);
     assert(
       failure && (native || output.includes("failureType: 'testCodeFailure'")),
       name + '\n' + output,

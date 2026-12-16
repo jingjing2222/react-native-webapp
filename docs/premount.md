@@ -2,7 +2,7 @@
 
 [Docs](./README.md) · [Document preload](./loading.md) · [Android CSV](./measurements/premount-android.csv) · [iOS CSV](./measurements/premount-ios.csv) · [Test code](../test/field/premount.js)
 
-**Test only.** The SDK's `preload(url)` prepares a document. The host app and React Native WebView own the WebView lifecycle. The experiment below uses a disposable RN application. The library exports no WebView pool, precreation method or persistent hidden screen.
+**Earlier experiment.** This disposable RN app held the display command in a test wrapper. The current [WebView slot API and measurements](./webview-warmup.md) use React Native WebView directly and defer document lookup until activation. `preload(url)` still prepares only the document.
 
 ## Results
 
@@ -57,4 +57,4 @@ Bundle **after** replay has written the configuration. On Android forward ports 
 
 문서를 미리 받은 상태에서 WebView만 약 0.5초 일찍 만들어 봤습니다. 두 조건 모두 화면을 열기 전까지 페이지 코드는 실행하지 않았습니다. Android 에뮬레이터에서는 화면을 열고 첫 콘텐츠가 보이기까지 약 30ms, iOS 시뮬레이터에서는 약 217~219ms 줄었습니다. 같은 회차의 차이를 구한 뒤 중앙값을 낸 결과입니다.
 
-사전 생성 시간과 메모리 비용은 별도로 듭니다. 실제 기기의 성능과 사용하지 않은 화면을 미리 준비하는 비용은 측정하지 않았습니다. 사전 생성은 테스트 앱에서만 했습니다. SDK의 `preload(url)`은 문서까지만 준비합니다.
+사전 생성 시간과 메모리 비용은 별도로 듭니다. 실제 기기의 성능과 사용하지 않은 화면을 미리 준비하는 비용은 측정하지 않았습니다. 이 실험에는 테스트용 래퍼를 썼습니다. 현재 제공하는 [사전 생성 API](./ko.md#빈-webview-미리-만들기)는 별도로 측정했습니다. `preload(url)`은 문서까지만 준비합니다.
